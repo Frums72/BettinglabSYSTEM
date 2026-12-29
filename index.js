@@ -10,6 +10,7 @@ const {
 const { cacheInvites, handleJoin, handleLeave, handleCommand: handleInviteCommand } = require("./invites");
 const { handleInteraction: handleTicketInteraction, restoreTickets } = require("./tickets");
 const { log } = require("./logger");
+const { sendWelcome } = require("./welcome");
 const { updateStats } = require("./stats");
 const { startEmbedBuilder, handleEmbedBuilder } = require("./embedbuilder");
 const { handleMessage: handleAutomod } = require("./automod");
@@ -217,6 +218,7 @@ client.on("guildCreate", async function(guild) {
 });
 
 client.on("guildMemberAdd", async function(member) {
+  await sendWelcome(member, client);
   await handleJoin(member, client);
   await updateStats(member.guild, client);
 });
