@@ -1,6 +1,7 @@
 const { EmbedBuilder, ButtonBuilder, ActionRowBuilder, ButtonStyle } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
+const { trackProgress } = require("./quests");
 
 const SPIN_REWARDS = [
   { coins: 5, chance: 30, emoji: "🟢" },
@@ -92,15 +93,19 @@ async function handleDailySpinButton(i) {
   await supabase.from("daily_spin").upsert({ user_id: i.user.id, last_spin: now.toISOString() });
   
   // Coins hinzufügen
-  const { data: lvl } = await supabase.from("levels").select("*").eq("user_id", i.user.id).single();
+  const { data: lvl } = await supabase.from("levels").select("*").eq("user_id", i.user.id).maybeSingle();
+  const newCoins = (lvl ? lvl.coins : 0) + reward.coins;
   if (lvl) {
-    await supabase.from("levels").update({ coins: lvl.coins + reward.coins }).eq("user_id", i.user.id);
+    await supabase.from("levels").update({ coins: newCoins }).eq("user_id", i.user.id);
+  } else {
+    await supabase.from("levels").upsert({ user_id: i.user.id, xp: 0, level: 0, coins: newCoins, total_xp: 0, xp_boost: 0, xp_boost_until: null });
   }
+  await trackProgress(i.user.id, "daily_spins", 1);
   
   const resultEmbed = new EmbedBuilder()
     .setColor(0x57F287)
     .setTitle("🎊 GEWONNEN!")
-    .setDescription(`# ${reward.emoji} +${reward.coins} COINS!\n\n✅ **Du hast ${reward.coins} Coins gewonnen!**\n\n💰 **Neue Balance:** ${lvl.coins + reward.coins} Coins\n\n⏰ **Nächster Spin:** In 24 Stunden!`)
+    .setDescription(`# ${reward.emoji} +${reward.coins} COINS!\n\n✅ **Du hast ${reward.coins} Coins gewonnen!**\n\n💰 **Neue Balance:** ${newCoins} Coins\n\n⏰ **Nächster Spin:** In 24 Stunden!`)
     .setThumbnail(i.user.displayAvatarURL())
     .setFooter({ text: "Komm morgen wieder! 🍀" });
   

@@ -1,6 +1,7 @@
 const { EmbedBuilder } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
+const { trackProgress } = require("./quests");
 
 // Invite-Code Cache (guild.id -> Map<code, uses>)
 const cache = new Map();
@@ -121,6 +122,7 @@ async function handleJoin(member, client) {
 
   // ✅ Atomares Increment – kein Race Condition möglich
   await incrementNormal(inviterId);
+  if (!member.user.bot && inviterId !== member.id) await trackProgress(inviterId, "invites", 1);
 
   // Aktuellen Stand für den Log holen
   const inviterData = await getUser(inviterId);

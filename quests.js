@@ -2,7 +2,8 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("
 const supabase = require("./db");
 const { log } = require("./logger");
 
-const DAILY_CHANNEL = "1504227532667355305";
+// Channel für Daily & Weekly Quests. Kann in Railway über die Variable QUEST_CHANNEL_ID geändert werden.
+const DAILY_CHANNEL = process.env.QUEST_CHANNEL_ID || "1504227532667355305";
 const LEVELUP_CHANNEL = "1504133135468728533";
 
 const QUEST_TYPES = {
@@ -29,20 +30,31 @@ const QUEST_TYPES = {
   coins_won: { name: "Coins gewinnen", l: 50, m: 250, h: 1000, wl: 2500, wm: 7500, wh: 20000 },
   
   // Daily Systems
-  daily_rewards_claimed: { name: "Daily Rewards abholen", l: 1, m: 3, h: 7, wl: 5, wm: 7, wh: 7 },
-  daily_spins: { name: "Daily Spins drehen", l: 1, m: 3, h: 7, wl: 5, wm: 7, wh: 7 },
+  daily_rewards_claimed: { name: "Daily Rewards abholen", l: 1, m: 3, h: 7, wl: 3, wm: 5, wh: 7 },
+  daily_spins: { name: "Daily Spins drehen", l: 1, m: 3, h: 7, wl: 3, wm: 4, wh: 6 },
   
   // Taxes & Jackpot
   tax_paid: { name: "Steuer zahlen", l: 5, m: 20, h: 50, wl: 100, wm: 300, wh: 700 },
   
   // Streaks
   coinflip_streak: { name: "Coinflip Streak erreichen", l: 2, m: 3, h: 5, wl: 5, wm: 8, wh: 12 },
-  highlow_streak: { name: "High/Low Streak erreichen", l: 3, m: 5, h: 8, wl: 8, wm: 12, wh: 18 },
+  highlow_streak: { name: "High/Low Streak erreichen", l: 3, m: 4, h: 6, wl: 5, wm: 7, wh: 8 },
   daily_streak: { name: "Daily Reward Streak haben", l: 2, m: 3, h: 5, wl: 3, wm: 5, wh: 7 },
   
   // Variety
   different_games: { name: "Verschiedene Games spielen", l: 2, m: 3, h: 5, wl: 3, wm: 4, wh: 5 }
 };
+
+// Diese Quests gehen nur 1x pro Tag -> als Daily Quest nur in der leichten Stufe
+const ONCE_PER_DAY = new Set(["daily_rewards_claimed", "daily_spins"]);
+
+function todayKey() { return new Date().toISOString().split("T")[0]; }
+// Montag der aktuellen Woche (UTC). Sonntag gehört noch zur laufenden Woche.
+function weekKey() {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().split("T")[0];
+}
 
 let dailyMessageId = null;
 let weeklyMessageId = null;
@@ -74,12 +86,12 @@ async function generateDailyQuests() {
     }
     
     let mt;
-    do { mt = types[Math.floor(Math.random() * types.length)]; } while (used.has(mt));
+    do { mt = types[Math.floor(Math.random() * types.length)]; } while (used.has(mt) || ONCE_PER_DAY.has(mt));
     used.add(mt);
     quests.push({ date: today, quest_type: mt, difficulty: "medium", requirement: QUEST_TYPES[mt].m, reward_coins: 10, reward_xp: 50, description: `${QUEST_TYPES[mt].name}: ${QUEST_TYPES[mt].m}x` });
     
     let ht;
-    do { ht = types[Math.floor(Math.random() * types.length)]; } while (used.has(ht));
+    do { ht = types[Math.floor(Math.random() * types.length)]; } while (used.has(ht) || ONCE_PER_DAY.has(ht));
     quests.push({ date: today, quest_type: ht, difficulty: "hard", requirement: QUEST_TYPES[ht].h, reward_coins: 20, reward_xp: 100, description: `${QUEST_TYPES[ht].name}: ${QUEST_TYPES[ht].h}x` });
     
     const { error: insertError } = await supabase.from("daily_quests").insert(quests);
@@ -95,10 +107,7 @@ async function generateDailyQuests() {
 
 async function generateWeeklyQuests() {
   try {
-    const now = new Date();
-    const mon = new Date(now);
-    mon.setDate(now.getDate() - now.getDay() + 1);
-    const ws = mon.toISOString().split("T")[0];
+    const ws = weekKey();
     
     console.log(`📅 Checke Weekly Quests für Woche ${ws}...`);
     const { data: ex, error: checkError } = await supabase.from("weekly_quests").select("*").eq("week_start", ws).limit(1);
@@ -148,11 +157,17 @@ async function generateWeeklyQuests() {
   }
 }
 
+async function getQuestChannel(client) {
+  const ch = client.channels.cache.get(DAILY_CHANNEL) || await client.channels.fetch(DAILY_CHANNEL).catch(() => null);
+  if (!ch) console.error(`❌ Quest-Channel ${DAILY_CHANNEL} nicht gefunden! Bitte in Railway die Variable QUEST_CHANNEL_ID auf die richtige Channel-ID setzen.`);
+  return ch;
+}
+
 async function postDailyQuests(client) {
   console.log("📋 Poste Daily Quests...");
   await generateDailyQuests();
   
-  const ch = client.channels.cache.get(DAILY_CHANNEL) || await client.channels.fetch(DAILY_CHANNEL);
+  const ch = await getQuestChannel(client);
   if (!ch) return;
   
   // Channel leeren vor neuem Post (optional, Fehler ignorieren)
@@ -193,7 +208,7 @@ async function postWeeklyQuests(client) {
   console.log("📅 Poste Weekly Quests...");
   await generateWeeklyQuests();
   
-  const ch = client.channels.cache.get(DAILY_CHANNEL) || await client.channels.fetch(DAILY_CHANNEL);
+  const ch = await getQuestChannel(client);
   if (!ch) return;
   
   // Prüfen ob diese Woche schon eine Weekly Quest gepostet wurde
@@ -240,15 +255,10 @@ async function postWeeklyQuests(client) {
 
 async function showQuests(i, type) {
   const isDaily = type === "daily";
-  const today = isDaily ? new Date().toISOString().split("T")[0] : null;
-  const ws = !isDaily ? (() => { const n = new Date(); const m = new Date(n); m.setDate(n.getDate() - n.getDay() + 1); return m.toISOString().split("T")[0]; })() : null;
-  
-  const qTable = isDaily ? "daily_quests" : "weekly_quests";
   const pTable = isDaily ? "daily_quest_progress" : "weekly_quest_progress";
-  const filter = isDaily ? { date: today } : { week_start: ws };
   
-  const { data: quests } = await supabase.from(qTable).select("*").match(filter);
-  if (!quests || quests.length === 0) {
+  const quests = await getActiveQuests(isDaily);
+  if (quests.length === 0) {
     return i.reply({ content: "❌ Keine Quests gefunden!", flags: 64 });
   }
   
@@ -284,7 +294,7 @@ async function showQuests(i, type) {
     else rows.push(new ActionRowBuilder().addComponents(btn));
   }
   
-  const bonusReady = allCompleted && quests.length === (isDaily ? 5 : 10);
+  const bonusReady = allCompleted;
   const bonusBtn = new ButtonBuilder()
     .setCustomId(`claim_${type}_bonus`)
     .setLabel("🎁 BONUS")
@@ -305,40 +315,83 @@ async function showQuests(i, type) {
   return i.reply({ embeds: [embed], components: rows, flags: 64 });
 }
 
-async function trackProgress(userId, type, amount = 1) {
-  const today = new Date().toISOString().split("T")[0];
-  const { data: dq } = await supabase.from("daily_quests").select("*").eq("date", today).eq("quest_type", type);
+// Aktive Quests kurz zwischenspeichern, damit nicht jede Nachricht/jedes Spiel sie neu lädt
+const questCache = new Map(); // Tabelle -> { key, at, rows }
+async function getActiveQuests(isDaily) {
+  const table = isDaily ? "daily_quests" : "weekly_quests";
+  const column = isDaily ? "date" : "week_start";
+  const key = isDaily ? todayKey() : weekKey();
+  const hit = questCache.get(table);
+  if (hit && hit.key === key && Date.now() - hit.at < 5 * 60 * 1000) return hit.rows;
   
-  if (dq) {
-    for (const q of dq) {
-      const { data: p } = await supabase.from("daily_quest_progress").select("*").eq("user_id", userId).eq("quest_id", q.id).single();
-      if (!p) {
-        await supabase.from("daily_quest_progress").insert({ user_id: userId, quest_id: q.id, progress: amount, completed: amount >= q.requirement });
-      } else if (!p.completed) {
-        const np = p.progress + amount;
-        await supabase.from("daily_quest_progress").update({ progress: np, completed: np >= q.requirement }).eq("user_id", userId).eq("quest_id", q.id);
+  const { data, error } = await supabase.from(table).select("*").eq(column, key);
+  if (error) { console.error("❌ " + table + " lesen:", error.message); return []; }
+  // Quests von entfernten Systemen (z.B. Investments) ignorieren, sie sind nicht mehr schaffbar
+  const rows = (data || []).filter(q => QUEST_TYPES[q.quest_type]);
+  if (rows.length > 0) questCache.set(table, { key, at: Date.now(), rows });
+  return rows;
+}
+
+async function updateProgress(isDaily, userId, type, value, mode) {
+  const pTable = isDaily ? "daily_quest_progress" : "weekly_quest_progress";
+  const quests = (await getActiveQuests(isDaily)).filter(q => q.quest_type === type);
+  
+  for (const q of quests) {
+    const { data: p, error } = await supabase.from(pTable).select("*").eq("user_id", userId).eq("quest_id", q.id).maybeSingle();
+    if (error) { console.error("❌ " + pTable + " lesen:", error.message); continue; }
+    if (!p) {
+      await supabase.from(pTable).insert({ user_id: userId, quest_id: q.id, progress: value, completed: value >= q.requirement });
+    } else if (!p.completed) {
+      const np = mode === "max" ? Math.max(p.progress, value) : p.progress + value;
+      if (np !== p.progress) {
+        await supabase.from(pTable).update({ progress: np, completed: np >= q.requirement }).eq("user_id", userId).eq("quest_id", q.id);
       }
     }
   }
+}
+
+// Pro User nacheinander abarbeiten, damit sich gleichzeitige Updates nicht überschreiben
+const userQueue = new Map();
+function enqueue(userId, fn) {
+  const run = (userQueue.get(userId) || Promise.resolve()).then(fn)
+    .catch(e => console.error("❌ Quest-Tracking Fehler:", e));
+  userQueue.set(userId, run);
+  run.then(() => { if (userQueue.get(userId) === run) userQueue.delete(userId); });
+  return run;
+}
+
+// mode "add": Wert dazuzählen | mode "max": höchsten erreichten Wert speichern (Streaks)
+function trackProgress(userId, type, amount = 1, mode = "add") {
+  if (!QUEST_TYPES[type] || !(amount > 0)) return Promise.resolve();
+  return enqueue(userId, async () => {
+    await updateProgress(true, userId, type, amount, mode);
+    await updateProgress(false, userId, type, amount, mode);
+  });
+}
+
+// "Verschiedene Games spielen": welche Spiele der User heute / diese Woche schon gespielt hat
+const playedGames = { day: { key: null, users: new Map() }, week: { key: null, users: new Map() } };
+function countGame(period, key, userId, game) {
+  const p = playedGames[period];
+  if (p.key !== key) { p.key = key; p.users.clear(); }
+  if (!p.users.has(userId)) p.users.set(userId, new Set());
+  return p.users.get(userId).add(game).size;
+}
+
+// Nach jedem beendeten Spiel aufrufen. game: coinflip | dice | blackjack | highlow | race
+async function trackGame(userId, game, bet, profit) {
+  const won = profit > 0;
+  await trackProgress(userId, game === "coinflip" ? "coinflips" : `${game}_games`, 1);
+  if (won) await trackProgress(userId, `${game}_wins`, 1);
+  await trackProgress(userId, "coins_gambled", bet);
+  if (won) await trackProgress(userId, "coins_won", profit);
   
-  const now = new Date();
-  const mon = new Date(now);
-  mon.setDate(now.getDate() - now.getDay() + 1);
-  const ws = mon.toISOString().split("T")[0];
-  
-  const { data: wq } = await supabase.from("weekly_quests").select("*").eq("week_start", ws).eq("quest_type", type);
-  
-  if (wq) {
-    for (const q of wq) {
-      const { data: p } = await supabase.from("weekly_quest_progress").select("*").eq("user_id", userId).eq("quest_id", q.id).single();
-      if (!p) {
-        await supabase.from("weekly_quest_progress").insert({ user_id: userId, quest_id: q.id, progress: amount, completed: amount >= q.requirement });
-      } else if (!p.completed) {
-        const np = p.progress + amount;
-        await supabase.from("weekly_quest_progress").update({ progress: np, completed: np >= q.requirement }).eq("user_id", userId).eq("quest_id", q.id);
-      }
-    }
-  }
+  const day = countGame("day", todayKey(), userId, game);
+  const week = countGame("week", weekKey(), userId, game);
+  await enqueue(userId, async () => {
+    await updateProgress(true, userId, "different_games", day, "max");
+    await updateProgress(false, userId, "different_games", week, "max");
+  });
 }
 
 async function handleQuestButton(i, client) {
@@ -363,32 +416,37 @@ async function handleQuestClaim(i, client) {
     
     if (!p || !p.completed || p.claimed) return i.reply({ content: "❌ Quest nicht verfügbar!", flags: 64 });
     
-    await supabase.from(pTable).update({ claimed: true }).eq("user_id", i.user.id).eq("quest_id", questId);
+    // Nur auszahlen, wenn DIESER Klick die Quest abgeholt hat (Schutz vor Doppelklicks)
+    const { data: claimedRows } = await supabase.from(pTable).update({ claimed: true }).eq("user_id", i.user.id).eq("quest_id", questId).not("claimed", "is", true).select();
+    if (!q || !claimedRows || claimedRows.length === 0) return i.reply({ content: "❌ Quest nicht verfügbar!", flags: 64 });
     
     const { data: lvl } = await supabase.from("levels").select("*").eq("user_id", i.user.id).single();
     if (lvl) {
       await supabase.from("levels").update({ coins: lvl.coins + q.reward_coins, total_xp: lvl.total_xp + q.reward_xp }).eq("user_id", i.user.id);
     }
     
-    await trackProgress(i.user.id, "coins_earn", q.reward_coins);
-    
     const embed = new EmbedBuilder().setColor(0x57F287).setTitle("✅ Quest abgeschlossen!").setDescription(`🪙 **+${q.reward_coins} Coins**\n✨ **+${q.reward_xp} XP**`);
     return i.reply({ embeds: [embed], flags: 64 });
   } else {
     const bonus = type === "daily" ? { coins: 15, xp: 100, boost: 10, h: 2 } : { coins: 50, xp: 500, boost: 25, h: 12 };
     
-    const today = type === "daily" ? new Date().toISOString().split("T")[0] : null;
-    const ws = type === "weekly" ? (() => { const n = new Date(); const m = new Date(n); m.setDate(n.getDate() - n.getDay() + 1); return m.toISOString().split("T")[0]; })() : null;
-    
-    const qTable = type === "daily" ? "daily_quests" : "weekly_quests";
     const pTable = type === "daily" ? "daily_quest_progress" : "weekly_quest_progress";
-    const filter = type === "daily" ? { date: today } : { week_start: ws };
     
-    const { data: allQ } = await supabase.from(qTable).select("*").match(filter);
+    const allQ = await getActiveQuests(type === "daily");
+    if (allQ.length === 0) return i.reply({ content: "❌ Keine Quests gefunden!", flags: 64 });
     const { data: userP } = await supabase.from(pTable).select("*").eq("user_id", i.user.id).in("quest_id", allQ.map(q => q.id));
     
     if (!userP || userP.length !== allQ.length || !userP.every(p => p.completed && p.claimed)) {
       return i.reply({ content: "❌ Erst alle Quests abholen!", flags: 64 });
+    }
+    
+    // Bonus nur 1x pro Tag/Woche: der Primary Key (user_id, period) lässt keinen zweiten Eintrag zu
+    const period = type === "daily" ? `daily_${todayKey()}` : `weekly_${weekKey()}`;
+    const { error: bonusErr } = await supabase.from("quest_bonus_claims").insert({ user_id: i.user.id, period });
+    if (bonusErr) {
+      if (bonusErr.code === "23505") return i.reply({ content: "❌ Du hast diesen Bonus schon abgeholt!", flags: 64 });
+      console.error("❌ quest_bonus_claims schreiben:", bonusErr.message);
+      return i.reply({ content: "❌ Der Bonus ist gerade nicht verfügbar. Bitte melde dich beim Team.", flags: 64 });
     }
     
     const { data: lvl } = await supabase.from("levels").select("*").eq("user_id", i.user.id).single();
@@ -403,8 +461,6 @@ async function handleQuestClaim(i, client) {
       }).eq("user_id", i.user.id);
     }
     
-    await trackProgress(i.user.id, "coins_earn", bonus.coins);
-    
     const embed = new EmbedBuilder().setColor(0xF1C40F).setTitle("🎊 BONUS!").setDescription(`🪙 **+${bonus.coins} Coins**\n✨ **+${bonus.xp} XP**\n⚡ **+${bonus.boost}% Boost** (${bonus.h}h!)`);
     
     try {
@@ -416,4 +472,4 @@ async function handleQuestClaim(i, client) {
   }
 }
 
-module.exports = { postDailyQuests, postWeeklyQuests, handleQuestButton, trackProgress, handleQuestClaim };
+module.exports = { postDailyQuests, postWeeklyQuests, handleQuestButton, trackProgress, trackGame, getActiveQuests, handleQuestClaim };

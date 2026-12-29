@@ -61,7 +61,7 @@ async function autoDailyReward(msg) {
       xp_boost_until: xpBoostUntil
     });
 
-    try { await trackProgress(uid, "daily_rewards_claimed", 1); } catch (e) { /* Quest-Tracking ist optional */ }
+    try { await trackProgress(uid, "daily_rewards_claimed", 1); await trackProgress(uid, "daily_streak", day, "max"); } catch (e) { /* Quest-Tracking ist optional */ }
 
     let desc = `**Tag ${day} von 7**\n\n🪙 **+${reward.coins} Coins**\n✨ **+${reward.xp} XP**`;
     if (reward.boost > 0) desc += `\n⚡ **+${reward.boost}% XP Boost** (${reward.boostHours}h aktiv!)`;

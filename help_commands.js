@@ -57,7 +57,7 @@ async function teamhelpCommand(i) {
       },
       {
         name: "📊 SYSTEMS",
-        value: "**Automatische Systeme:**\n• Weekly Jackpot (Montag 08:00 UTC)\n• Quest Reset (täglich/wöchentlich)\n• Erinnerungen (alle 30min)",
+        value: "**Automatische Systeme:**\n• Weekly Jackpot (Montag 08:00 UTC)\n• Quest Reset (täglich/wöchentlich)\n• Erinnerungen (täglich 18:00 Uhr)",
         inline: false
       }
     )

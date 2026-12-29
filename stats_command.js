@@ -1,5 +1,6 @@
 const { EmbedBuilder } = require("discord.js");
 const supabase = require("./db");
+const { getActiveQuests } = require("./quests");
 
 async function betlabstats(i) {
   await i.deferReply({ flags: 64 });
@@ -14,7 +15,8 @@ async function betlabstats(i) {
   }
   
   // XP für nächstes Level
-  const xpNeeded = 100 + (lvl.level * 50);
+  const { getXpForLevel } = require("./levels");
+  const xpNeeded = getXpForLevel(lvl.level + 1);
   
   let desc = `## 💰 COINS & XP\n`;
   desc += `• **Coins:** ${lvl.coins.toLocaleString()}\n`;
@@ -28,21 +30,10 @@ async function betlabstats(i) {
     desc += `## 🎁 DAILY REWARDS\n`;
     desc += `• **Streak:** ${daily.streak} Tage\n`;
     
-    const lastClaim = daily.last_claim ? new Date(daily.last_claim) : null;
-    if (lastClaim) {
-      const nextClaim = new Date(lastClaim);
-      nextClaim.setHours(nextClaim.getHours() + 24);
-      const now = new Date();
-      const diff = nextClaim - now;
-      
-      if (diff > 0) {
-        const hours = Math.floor(diff / 1000 / 60 / 60);
-        const minutes = Math.floor((diff / 1000 / 60) % 60);
-        desc += `• **Nächster Claim:** in ${hours}h ${minutes}min\n`;
-      } else {
-        desc += `• **Nächster Claim:** ✅ Verfügbar!\n`;
-      }
-    }
+    // Belohnung gibt es 1x pro Kalendertag (deutsche Zeit) bei der ersten Nachricht
+    const day = d => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(d);
+    const claimedToday = daily.last_claim && day(new Date(daily.last_claim)) === day(new Date());
+    desc += `• **Nächste Belohnung:** ${claimedToday ? "morgen bei deiner ersten Nachricht" : "✅ bei deiner nächsten Nachricht"}\n`;
     desc += `\n`;
   }
   
@@ -71,26 +62,16 @@ async function betlabstats(i) {
   desc += `\n`;
   
   // Quests
-  const { data: quests } = await supabase.from("quest_progress").select("*").eq("user_id", uid);
-  
-  if (quests && quests.length > 0) {
-    const completedDaily = quests.filter(q => q.type.startsWith("daily_") && q.completed).length;
-    const totalDaily = quests.filter(q => q.type.startsWith("daily_")).length;
+  const quests = await getActiveQuests(true);
+  if (quests.length > 0) {
+    const { data: rows } = await supabase.from("daily_quest_progress").select("*").eq("user_id", uid).in("quest_id", quests.map(q => q.id));
+    const byId = new Map((rows || []).map(p => [p.quest_id, p]));
+    const done = quests.filter(q => byId.get(q.id)?.completed).length;
     
-    desc += `## 📋 DAILY QUESTS (${completedDaily}/${totalDaily})\n`;
-    
-    for (const q of quests.filter(q => q.type.startsWith("daily_")).slice(0, 5)) {
-      const emoji = q.completed ? "✅" : "⏳";
-      const questNames = {
-        daily_messages: "Schreibe Nachrichten",
-        daily_xp: "Sammle XP",
-        daily_reactions: "Reagiere auf Nachrichten",
-        daily_coinflip: "Gewinne Coinflips",
-        daily_gambling: "Spiele Gambling Games"
-      };
-      
-      const name = questNames[q.type] || q.type;
-      desc += `${emoji} ${name} (${q.progress}/${q.target})\n`;
+    desc += `## 📋 DAILY QUESTS (${done}/${quests.length})\n`;
+    for (const q of quests) {
+      const p = byId.get(q.id);
+      desc += `${p?.completed ? "✅" : "⏳"} ${q.description} (${p?.progress || 0}/${q.requirement})\n`;
     }
   }
   

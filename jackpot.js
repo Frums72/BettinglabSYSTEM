@@ -87,7 +87,7 @@ async function drawWeeklyJackpot(client) {
   }
   
   // Channel Announcement
-  const ch = await client.channels.fetch(JACKPOT_CHANNEL);
+  const ch = await client.channels.fetch(JACKPOT_CHANNEL).catch(() => null); // Fehler darf den Reset unten nicht verhindern
   if (ch) {
     const announceEmbed = new EmbedBuilder()
       .setColor(0x57F287)
@@ -96,7 +96,7 @@ async function drawWeeklyJackpot(client) {
       .setThumbnail(winnerUser.displayAvatarURL())
       .setTimestamp();
     
-    await ch.send({ content: `🎊 ${winnerUser}`, embeds: [announceEmbed] });
+    await ch.send({ content: `🎊 ${winnerUser}`, embeds: [announceEmbed] }).catch(e => console.error("Jackpot-Nachricht Fehler:", e.message));
   }
   
   // Reset für nächste Woche

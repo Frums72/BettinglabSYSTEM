@@ -1,6 +1,7 @@
 const {
   Client,
   GatewayIntentBits,
+  Partials,
   SlashCommandBuilder,
   REST,
   Routes
@@ -31,8 +32,11 @@ const client = new Client({
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildInvites,
     GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildMessageReactions,
     GatewayIntentBits.MessageContent
-  ]
+  ],
+  // Damit auch Reaktionen auf ältere Nachrichten (vor dem Bot-Start) ankommen
+  partials: [Partials.Message, Partials.Reaction, Partials.User]
 });
 
 const commands = [
@@ -361,7 +365,7 @@ client.on("interactionCreate", async function(i) {
 // Reaction Listener
 client.on("messageReactionAdd", async function(reaction, user) {
   try {
-    if (reaction.partial) await reaction.fetch();
+    if (user.partial) await user.fetch();
     await handleReaction(reaction, user, client);
   } catch(e) {
     console.error("Reaction Fehler:", e);
