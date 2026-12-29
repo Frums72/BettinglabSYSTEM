@@ -63,6 +63,25 @@ async function getUser(uid) {
   return data||{user_id:uid,xp:0,level:0,coins:0,total_xp:0,xp_boost:0,xp_boost_until:null};
 }
 
+
+// Spiele-Helfer: Spiel läuft max. 10 Minuten, danach darf ein neues gestartet werden
+const GAME_TIMEOUT = 10 * 60 * 1000;
+function gameRunning(map, uid) {
+  const g = map.get(uid);
+  if (!g) return false;
+  if (Date.now() - (g.startedAt || 0) > GAME_TIMEOUT) { map.delete(uid); return false; }
+  return true;
+}
+// Doppelklicks verhindern + aktuelle Coins laden. Gibt false zurück wenn das Spiel nicht weitergehen kann.
+async function beginAction(map, uid, game) {
+  if (game.busy) return false;
+  game.busy = true;
+  const fresh = await getUser(uid);
+  game.coins = fresh.coins;
+  if (game.bet > fresh.coins) { map.delete(uid); game.busy = false; return "broke"; }
+  return true;
+}
+
 async function saveUser(uid,xp,l,c,tx,b=0,bu=null) {
   const { data, error } = await supabase.from("levels").upsert({user_id:uid,xp,level:l,coins:c,total_xp:tx,xp_boost:b,xp_boost_until:bu});
   if(error) {
@@ -225,7 +244,7 @@ async function betlabcf(i, client) {
   if(amt<1)return i.reply({content:"❌ Mindestens 1 Coin!",flags:64});
   if(amt>d.coins)return i.reply({content:`❌ Du hast nur **${d.coins} Coins**!`,flags:64});
   
-  await i.deferReply();
+  await i.deferReply({flags:64});
   
   // Animation mit Emojis
   const embed1 = new EmbedBuilder()
@@ -305,7 +324,7 @@ async function betlabcf(i, client) {
 
 async function betlabranking(i) {
   const type=i.options.getString("type");
-  await i.deferReply();
+  await i.deferReply({flags:64});
   
   if(type==="invites"){
     const{data}=await supabase.from("invites").select("*").order("normal",{ascending:false}).limit(5);
@@ -434,8 +453,7 @@ async function handleCommand(i, client) {
   if(n==="betlabrace"){betlabrace(i, client);return true;}
   if(n==="betlabspin"){const {betlabspin}=require("./dailyspin");betlabspin(i);return true;}
   if(n==="giveaway"){const {startGiveaway}=require("./giveaway");startGiveaway(i);return true;}
-  if(n==="betlabinvest"){const {betlabinvest}=require("./investments");betlabinvest(i);return true;}
-  if(n==="investreset"){const {investreset}=require("./investments");investreset(i);return true;}
+  if(n==="erinnerung"){const {handleReminderCommand}=require("./reminders");handleReminderCommand(i);return true;}
   if(n==="betlabstats"){const {betlabstats}=require("./stats_command");betlabstats(i);return true;}
   if(n==="betlabranking"){betlabranking(i);return true;}
   if(n==="betlabeditcoins"){betlabeditcoins(i);return true;}
@@ -460,7 +478,7 @@ async function betlabdice(i, client) {
   if(amt>d.coins)return i.reply({content:`❌ Du hast nur **${d.coins} Coins**!`,flags:64});
   if(guess<1||guess>6)return i.reply({content:"❌ Zahl muss zwischen 1-6 sein!",flags:64});
   
-  await i.deferReply();
+  await i.deferReply({flags:64});
   
   // Animation
   const embed1=new EmbedBuilder()
@@ -589,7 +607,7 @@ async function betlabblackjack(i, client) {
     console.log("❌ Nicht genug Coins");
     return await i.reply({content:`❌ Du hast nur **${d.coins} Coins**!`,flags:64});
   }
-  if(bjGames.has(i.user.id)){
+  if(gameRunning(bjGames,i.user.id)){
     console.log("❌ Spiel läuft bereits");
     return await i.reply({content:"❌ Du hast bereits ein Spiel laufen!",flags:64});
   }
@@ -598,7 +616,7 @@ async function betlabblackjack(i, client) {
   const playerHand=[drawCard(),drawCard()];
   const dealerHand=[drawCard(),drawCard()];
   
-  bjGames.set(i.user.id,{playerHand,dealerHand,bet:amt,coins:d.coins});
+  bjGames.set(i.user.id,{playerHand,dealerHand,bet:amt,coins:d.coins,startedAt:Date.now()});
   
   const pVal=handValue(playerHand);
   const dVal=handValue(dealerHand);
@@ -630,7 +648,7 @@ async function betlabblackjack(i, client) {
   
   console.log("📤 Sende Reply...");
   try {
-    await i.reply({embeds:[embed],components:[row]});
+    await i.reply({embeds:[embed],components:[row],flags:64});
     console.log("✅ Reply gesendet!");
   } catch(e) {
     console.error("❌ Reply Fehler:", e);
@@ -640,8 +658,11 @@ async function betlabblackjack(i, client) {
 async function handleBlackjackButton(i,client){
   await i.deferUpdate().catch(()=>{});
   const game=bjGames.get(i.user.id);
-  if(!game)return await i.followUp({content:"❌ Kein aktives Spiel!",flags:64});
-  
+  if(!game)return await i.followUp({content:"❌ Kein aktives Spiel (evtl. abgelaufen). Starte ein neues mit /betlabblackjack.",flags:64});
+  const ok=await beginAction(bjGames,i.user.id,game);
+  if(ok==="broke")return await i.followUp({content:"❌ Du hast nicht mehr genug Coins für dieses Spiel.",flags:64});
+  if(!ok)return;
+  try{
   const{playerHand,dealerHand,bet,coins}=game;
   
   if(i.customId==="bj_hit"){
@@ -737,6 +758,13 @@ async function handleBlackjackButton(i,client){
     bjGames.delete(i.user.id);
     return;
   }
+  }catch(e){
+    console.error("Blackjack Fehler:",e);
+    bjGames.delete(i.user.id);
+    await i.followUp({content:"❌ Fehler im Spiel – bitte starte neu.",flags:64}).catch(()=>{});
+  }finally{
+    if(bjGames.has(i.user.id))game.busy=false;
+  }
 }
 
 async function bjBlackjack(i,playerHand,dealerHand,bet,d){
@@ -766,7 +794,7 @@ async function bjBlackjack(i,playerHand,dealerHand,bet,d){
     .setFooter({text:"BLACKJACK! 🍀"});
   
   log(i.client,"INFO","Blackjack",`User: ${i.user.tag}\nEinsatz: ${bet}\nErgebnis: BLACKJACK\nBalance: ${newC}`,i.user);
-  return await i.reply({embeds:[embed]});
+  return await i.reply({embeds:[embed],flags:64});
 }
 
 async function bjBust(i,playerHand,dealerHand,bet,coins){
@@ -878,7 +906,7 @@ async function betlabhighlow(i, client) {
   
   if(amt < 1) return await i.reply({content: "❌ Mindestens 1 Coin!", flags: 64});
   if(amt > d.coins) return await i.reply({content: `❌ Du hast nur **${d.coins} Coins**!`, flags: 64});
-  if(hlGames.has(i.user.id)) return await i.reply({content: "❌ Du hast bereits ein Spiel laufen!", flags: 64});
+  if(gameRunning(hlGames,i.user.id)) return await i.reply({content: "❌ Du hast bereits ein Spiel laufen!", flags: 64});
   
   const firstNum = Math.floor(Math.random() * 100) + 1;
   hlGames.set(i.user.id, {
@@ -886,7 +914,8 @@ async function betlabhighlow(i, client) {
     coins: d.coins,
     round: 0,
     currentNum: firstNum,
-    history: [firstNum]
+    history: [firstNum],
+    startedAt: Date.now()
   });
   
   let desc = `**Einsatz:** ${amt} Coins\n**Runde:** 1\n**Multiplikator:** ${HIGHLOW_MULTIPLIERS[0]}x\n\n`;
@@ -906,14 +935,17 @@ async function betlabhighlow(i, client) {
     new ButtonBuilder().setCustomId("hl_cashout").setLabel("💰 CASHOUT").setStyle(ButtonStyle.Primary).setDisabled(true)
   );
   
-  return await i.reply({embeds: [embed], components: [row]});
+  return await i.reply({embeds: [embed], components: [row], flags: 64});
 }
 
 async function handleHighLowButton(i, client) {
   await i.deferUpdate().catch(()=>{});
   const game = hlGames.get(i.user.id);
-  if(!game) return await i.followUp({content: "❌ Kein aktives Spiel!", flags: 64});
-  
+  if(!game) return await i.followUp({content: "❌ Kein aktives Spiel (evtl. abgelaufen). Starte ein neues mit /betlabhighlow.", flags: 64});
+  const ok = await beginAction(hlGames, i.user.id, game);
+  if(ok === "broke") return await i.followUp({content: "❌ Du hast nicht mehr genug Coins für dieses Spiel.", flags: 64});
+  if(!ok) return;
+  try {
   const {bet, coins, round, currentNum, history} = game;
   
   if(i.customId === "hl_cashout") {
@@ -969,8 +1001,6 @@ async function handleHighLowButton(i, client) {
   const choice = i.customId === "hl_higher" ? "higher" : "lower";
   
   // Animation
-  await i.deferUpdate();
-  
   let desc = `**Einsatz:** ${bet} Coins\n**Runde:** ${round + 1}\n\n`;
   desc += `**Letzte Zahl:** ${currentNum}\n**Deine Wahl:** ${choice === "higher" ? "📈 HIGHER" : "📉 LOWER"}\n\n`;
   desc += `🎲 Neue Zahl wird gezogen...`;
@@ -1031,12 +1061,19 @@ async function handleHighLowButton(i, client) {
     .setFooter({text: `Aktueller Gewinn: ${Math.floor(bet * multi)} Coins`});
   
   const nextRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("hl_higher").setLabel("📈 HIGHER").setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId("hl_lower").setLabel("📉 LOWER").setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId("hl_higher").setLabel("📈 HIGHER").setStyle(ButtonStyle.Success).setDisabled(newRound >= HIGHLOW_MULTIPLIERS.length - 1),
+    new ButtonBuilder().setCustomId("hl_lower").setLabel("📉 LOWER").setStyle(ButtonStyle.Danger).setDisabled(newRound >= HIGHLOW_MULTIPLIERS.length - 1),
     new ButtonBuilder().setCustomId("hl_cashout").setLabel("💰 CASHOUT").setStyle(ButtonStyle.Primary)
   );
   
   await i.editReply({embeds: [nextEmbed], components: [nextRow]});
+  } catch(e) {
+    console.error("HighLow Fehler:", e);
+    hlGames.delete(i.user.id);
+    await i.followUp({content: "❌ Fehler im Spiel – bitte starte neu.", flags: 64}).catch(()=>{});
+  } finally {
+    if(hlGames.has(i.user.id)) game.busy = false;
+  }
 }
 
 
@@ -1065,9 +1102,9 @@ async function betlabrace(i, client) {
   
   if(amt < 1) return await i.reply({content: "❌ Mindestens 1 Coin!", flags: 64});
   if(amt > d.coins) return await i.reply({content: `❌ Du hast nur **${d.coins} Coins**!`, flags: 64});
-  if(raceGames.has(i.user.id)) return await i.reply({content: "❌ Du hast bereits ein Rennen laufen!", flags: 64});
+  if(gameRunning(raceGames,i.user.id)) return await i.reply({content: "❌ Du hast bereits ein Rennen laufen!", flags: 64});
   
-  raceGames.set(i.user.id, { bet: amt, coins: d.coins });
+  raceGames.set(i.user.id, { bet: amt, coins: d.coins, startedAt: Date.now() });
   
   let desc = `**Einsatz:** ${amt} Coins\n\n🏁 **WÄHLE DEIN TIER!**\n\n`;
   for(const a of RACE_ANIMALS) {
@@ -1097,19 +1134,20 @@ async function betlabrace(i, client) {
     new ButtonBuilder().setCustomId("race_10").setLabel("🔟 🐅").setStyle(ButtonStyle.Primary)
   );
   
-  return await i.reply({embeds: [embed], components: [row1, row2]});
+  return await i.reply({embeds: [embed], components: [row1, row2], flags: 64});
 }
 
 async function handleRaceButton(i, client) {
   await i.deferUpdate().catch(()=>{});
   const game = raceGames.get(i.user.id);
-  if(!game) return await i.followUp({content: "❌ Kein aktives Rennen!", flags: 64});
-  
+  if(!game) return await i.followUp({content: "❌ Kein aktives Rennen (evtl. abgelaufen). Starte ein neues mit /betlabrace.", flags: 64});
+  const ok = await beginAction(raceGames, i.user.id, game);
+  if(ok === "broke") return await i.followUp({content: "❌ Du hast nicht mehr genug Coins für dieses Rennen.", flags: 64});
+  if(!ok) return;
+  try {
   const choice = parseInt(i.customId.split("_")[1]);
   const selected = RACE_ANIMALS[choice - 1];
   const {bet, coins} = game;
-  
-  await i.deferUpdate();
   
   // START
   let desc = `**Einsatz:** ${bet} Coins\n**Deine Wahl:** ${selected.emoji} **${selected.name}** (#${choice})\n\n`;
@@ -1266,5 +1304,10 @@ async function handleRaceButton(i, client) {
   log(i.client, "INFO", "Race", `User: ${i.user.tag}\nEinsatz: ${bet}\nTier: ${selected.name}\nPlatz: ${place}\nErgebnis: ${result}\nBalance: ${newC}`, i.user);
   await i.editReply({embeds: [resultEmbed]});
   raceGames.delete(i.user.id);
+  } catch(e) {
+    console.error("Race Fehler:", e);
+    raceGames.delete(i.user.id);
+    await i.followUp({content: "❌ Fehler im Rennen – bitte starte neu.", flags: 64}).catch(()=>{});
+  }
 }
 

@@ -28,12 +28,6 @@ const QUEST_TYPES = {
   coins_gambled: { name: "Coins gamblen", l: 100, m: 500, h: 2000, wl: 5000, wm: 15000, wh: 40000 },
   coins_won: { name: "Coins gewinnen", l: 50, m: 250, h: 1000, wl: 2500, wm: 7500, wh: 20000 },
   
-  // Investment
-  invest_coins: { name: "Coins investieren", l: 100, m: 500, h: 2000, wl: 5000, wm: 15000, wh: 40000 },
-  invest_shop: { name: "In Shop investieren", l: 1, m: 3, h: 8, wl: 10, wm: 25, wh: 50 },
-  invest_fabrik: { name: "In Fabrik investieren", l: 1, m: 3, h: 8, wl: 10, wm: 25, wh: 50 },
-  invest_casino: { name: "In Casino investieren", l: 1, m: 3, h: 8, wl: 10, wm: 25, wh: 50 },
-  
   // Daily Systems
   daily_rewards_claimed: { name: "Daily Rewards abholen", l: 1, m: 3, h: 7, wl: 5, wm: 7, wh: 7 },
   daily_spins: { name: "Daily Spins drehen", l: 1, m: 3, h: 7, wl: 5, wm: 7, wh: 7 },
@@ -47,8 +41,7 @@ const QUEST_TYPES = {
   daily_streak: { name: "Daily Reward Streak haben", l: 2, m: 3, h: 5, wl: 3, wm: 5, wh: 7 },
   
   // Variety
-  different_games: { name: "Verschiedene Games spielen", l: 2, m: 3, h: 5, wl: 3, wm: 4, wh: 5 },
-  all_projects: { name: "In alle Projekte investieren", l: 1, m: 1, h: 1, wl: 2, wm: 3, wh: 5 }
+  different_games: { name: "Verschiedene Games spielen", l: 2, m: 3, h: 5, wl: 3, wm: 4, wh: 5 }
 };
 
 let dailyMessageId = null;

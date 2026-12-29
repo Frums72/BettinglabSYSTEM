@@ -1,215 +1,139 @@
-const { EmbedBuilder } = require("discord.js");
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const supabase = require("./db");
+const { log } = require("./logger");
 
-// Tracking: Welcher User hat heute schon eine Reminder bekommen
-const remindersSentToday = new Map();
+const REMINDER_HOUR = 18; // 18:00 Uhr deutsche Zeit
 
-async function checkAndSendReminders(client) {
-  console.log("🔔 Prüfe Erinnerungen...");
-  let sentCount = 0;
-  
-  const now = new Date();
-  
-  // Deutsche Zeit berechnen (UTC+1 Winter, UTC+2 Sommer)
-  const germanTime = new Date(now.toLocaleString("en-US", { timeZone: "Europe/Berlin" }));
-  const germanHour = germanTime.getHours();
-  
-  // Nur zwischen 19:00 und 19:59 deutsche Zeit senden
-  if (germanHour !== 18) {
-    console.log(`⏰ Nicht 18 Uhr (aktuell ${germanHour} Uhr deutsche Zeit), skip`);
-    return;
+// ───────────────────────── An-/Abmelden ─────────────────────────
+// Tabelle "reminder_optout" (user_id). Wer dort steht, bekommt keine Erinnerung.
+async function setOptOut(userId, off) {
+  if (off) {
+    const { error } = await supabase.from("reminder_optout").upsert({ user_id: userId });
+    return !error;
   }
-  
-  const today = now.toISOString().split('T')[0]; // YYYY-MM-DD
-  
-  // Hole alle User die einen Level-Eintrag haben
+  const { error } = await supabase.from("reminder_optout").delete().eq("user_id", userId);
+  return !error;
+}
+
+async function getOptOutSet() {
+  const { data, error } = await supabase.from("reminder_optout").select("user_id");
+  if (error) {
+    console.error("❌ reminder_optout lesen:", error.message);
+    return null; // Tabelle fehlt/Fehler -> lieber nichts senden als jemanden zu nerven
+  }
+  return new Set((data || []).map(r => r.user_id));
+}
+
+const MSG_OFF = "🔕 Erinnerungen **ausgeschaltet**. Du bekommst keine DMs mehr.\nWieder einschalten: `/erinnerung modus:an`";
+const MSG_ON = "🔔 Erinnerungen **eingeschaltet**. Du bekommst täglich um 18:00 Uhr eine DM, wenn dein Daily Spin bereit ist.\nAusschalten: `/erinnerung modus:aus`";
+const MSG_ERR = "❌ Das hat gerade nicht geklappt. Bitte versuche es später nochmal oder melde dich beim Team.";
+
+async function handleReminderCommand(i) {
+  const off = i.options.getString("modus") === "aus";
+  const ok = await setOptOut(i.user.id, off);
+  return i.reply({ content: ok ? (off ? MSG_OFF : MSG_ON) : MSG_ERR, flags: 64 });
+}
+
+async function handleReminderButton(i) {
+  const off = i.customId === "reminder_off";
+  const ok = await setOptOut(i.user.id, off);
+  return i.reply({ content: ok ? (off ? MSG_OFF : MSG_ON) : MSG_ERR });
+}
+
+// ───────────────────────── Versand ─────────────────────────
+async function sendReminders(client) {
+  console.log("🔔 Sende Erinnerungen (18:00 Uhr)...");
+  const now = new Date();
+  let sentCount = 0;
+
+  const optOut = await getOptOutSet();
+  if (!optOut) return;
+
+  // Nur Mitglieder des Servers (keine Bots, keine ehemaligen Mitglieder)
+  const memberIds = new Set();
+  for (const guild of client.guilds.cache.values()) {
+    const members = await guild.members.fetch().catch(() => null);
+    if (members) members.forEach(m => { if (!m.user.bot) memberIds.add(m.id); });
+  }
+
   const { data: users } = await supabase.from("levels").select("user_id");
   if (!users) return;
-  
+
   for (const u of users) {
     const uid = u.user_id;
-    
-    // Prüfe ob User heute schon Reminder bekommen hat
-    const lastSent = remindersSentToday.get(uid);
-    if (lastSent === today) {
-      // Heute schon gesendet, skip
-      continue;
-    }
-    
+    if (!memberIds.has(uid) || optOut.has(uid)) continue;
+
     try {
-      const user = await client.users.fetch(uid);
-      if (!user) continue;
-      
-      let availableItems = [];
-      let cooldownItems = [];
-      let investmentReady = false;
-      
-      // ============ DAILY REWARD CHECK ============
-      const { data: dailyData } = await supabase.from("daily_rewards").select("*").eq("user_id", uid).single();
-      if (dailyData && dailyData.last_claim) {
-        const lastClaim = new Date(dailyData.last_claim);
-        const diff = (now - lastClaim) / 1000 / 60 / 60;
-        
-        if (diff >= 24) {
-          // Verfügbar!
-          const nextDay = dailyData.streak === 0 ? 1 : (dailyData.streak % 7) + 1;
-          availableItems.push(`🎁 **Daily Reward Tag ${nextDay}** - Jetzt abholen!`);
-        } else if (diff >= 20) {
-          // Bald verfügbar (ab 20h anzeigen)
-          const hoursLeft = Math.ceil(24 - diff);
-          const minsLeft = Math.ceil((24 - diff) * 60) % 60;
-          cooldownItems.push(`🎁 **Daily Reward** - Verfügbar in ${hoursLeft}h ${minsLeft}min`);
-        }
-      } else if (!dailyData || !dailyData.last_claim) {
-        // Noch nie abgeholt
-        availableItems.push(`🎁 **Daily Reward Tag 1** - Hol dir deine erste Belohnung!`);
-      }
-      
-      // ============ DAILY SPIN CHECK ============
-      const { data: spinData } = await supabase.from("daily_spin").select("*").eq("user_id", uid).single();
-      if (spinData && spinData.last_spin) {
-        const lastSpin = new Date(spinData.last_spin);
-        const diff = (now - lastSpin) / 1000 / 60 / 60;
-        
-        if (diff >= 24) {
-          // Verfügbar!
-          availableItems.push(`🎰 **Daily Spin** - Nutze \`/betlabspin\`!`);
-        } else if (diff >= 20) {
-          // Bald verfügbar
-          const hoursLeft = Math.ceil(24 - diff);
-          const minsLeft = Math.ceil((24 - diff) * 60) % 60;
-          cooldownItems.push(`🎰 **Daily Spin** - Verfügbar in ${hoursLeft}h ${minsLeft}min`);
-        }
-      } else if (!spinData || !spinData.last_spin) {
-        // Noch nie gedreht
-        availableItems.push(`🎰 **Daily Spin** - Dreh kostenlos mit \`/betlabspin\`!`);
-      }
-      
-      // ============ INVESTMENT CHECK ============
-      const { data: activeInvs } = await supabase
-        .from("active_investments")
-        .select("*")
-        .eq("user_id", uid);
-      
-      // Prüfe ob User in allen 3 Projekten investiert hat
-      const projects = ["shop", "fabrik", "casino"];
-      const investedProjects = activeInvs ? activeInvs.map(inv => inv.project) : [];
-      const availableProjects = projects.filter(p => !investedProjects.includes(p));
-      
-      if (availableProjects.length > 0) {
-        // Mindestens 1 Projekt frei
-        investmentReady = true;
-      }
-      
-      // Prüfe ob Investments bald auszahlen
-      if (activeInvs && activeInvs.length > 0) {
-        for (const inv of activeInvs) {
-          const endTime = new Date(inv.end_time);
-          const diff = (endTime - now) / 1000 / 60 / 60;
-          
-          if (diff <= 0) {
-            // Investment bereit für Auszahlung (wird automatisch ausgezahlt)
-            if (!availableProjects.includes(inv.project)) {
-              availableProjects.push(inv.project);
-            }
-            investmentReady = true;
-          } else if (diff <= 4) {
-            // Bald bereit (innerhalb 4h)
-            const hoursLeft = Math.floor(diff);
-            const minsLeft = Math.ceil((diff * 60) % 60);
-            const projectName = inv.project === "shop" ? "🏪 SHOP" : inv.project === "fabrik" ? "🏭 FABRIK" : "💎 CASINO";
-            cooldownItems.push(`${projectName} Investment - Auszahlung in ${hoursLeft}h ${minsLeft}min`);
-          }
-        }
-      }
-      
-      // ============ NUR SENDEN WENN WAS VERFÜGBAR IST ============
-      if (availableItems.length === 0 && cooldownItems.length === 0 && !investmentReady) {
-        // Nichts verfügbar, skip
+      // Nur wer den Daily Spin schon mal benutzt hat und bei dem er wieder bereit ist
+      const { data: spin } = await supabase.from("daily_spin").select("*").eq("user_id", uid).maybeSingle();
+      if (!spin || !spin.last_spin) continue;
+
+      const hoursSince = (now - new Date(spin.last_spin)) / 3600000;
+      let line;
+      if (hoursSince >= 24) {
+        line = "🎰 **Daily Spin** ist bereit – dreh kostenlos mit `/betlabspin`!";
+      } else if (hoursSince >= 20) {
+        const left = 24 - hoursSince;
+        line = `🎰 **Daily Spin** ist in ${Math.floor(left)}h ${Math.ceil((left % 1) * 60)}min bereit.`;
+      } else {
         continue;
       }
-      
-      // Build Message
-      let desc = `Hey ${user.username}! 👋\n\n`;
-      
-      if (availableItems.length > 0) {
-        desc += `**🎉 VERFÜGBAR - Jetzt abholen:**\n${availableItems.join("\n")}\n\n`;
-      }
-      
-      if (cooldownItems.length > 0) {
-        desc += `**⏰ BALD VERFÜGBAR:**\n${cooldownItems.join("\n")}\n\n`;
-      }
-      
-      if (investmentReady) {
-        desc += `**💰 INVESTMENT-TIPP:**\n`;
-        if (availableProjects.length === 3) {
-          desc += `Du kannst in **alle 3 Projekte** investieren! Nutze \`/betlabinvest\` und vermehre deine Coins!\n`;
-        } else if (availableProjects.length > 0) {
-          const projectNames = availableProjects.map(p => 
-            p === "shop" ? "🏪 SHOP" : p === "fabrik" ? "🏭 FABRIK" : "💎 CASINO"
-          ).join(", ");
-          desc += `Du kannst noch in **${projectNames}** investieren! Nutze \`/betlabinvest\`!\n`;
-        }
-        desc += `\n`;
-      }
-      
-      desc += `📋 **Vergiss auch deine täglichen Aufgaben nicht** für noch mehr Belohnungen!\n\n⏰ Hol dir alles ab bevor die Zeit abläuft!`;
-      
+
+      const user = await client.users.fetch(uid);
       const embed = new EmbedBuilder()
         .setColor(0xF1C40F)
-        .setTitle("🔔 ERINNERUNG - GRATIS BELOHNUNGEN!")
-        .setDescription(desc)
+        .setTitle("🔔 Erinnerung – gratis Coins!")
+        .setDescription(
+          `Hey ${user.username}! 👋\n\n${line}\n\n📋 Vergiss auch deine **Daily Quests** nicht – dafür gibt es extra Belohnungen!\n\n` +
+          `🔕 Keine Erinnerungen mehr? Drück unten auf den Button oder nutze \`/erinnerung modus:aus\`.\n` +
+          `🔔 Wieder einschalten geht jederzeit mit \`/erinnerung modus:an\`.`
+        )
         .setThumbnail(user.displayAvatarURL())
         .setFooter({ text: "BetLab System" })
         .setTimestamp();
-      
-      // Sende DM
-      await user.send({ embeds: [embed] });
-      
-      // Markiere als heute gesendet
-      remindersSentToday.set(uid, today);
-      
-      console.log(`✅ Erinnerung an ${user.tag} per DM gesendet (${availableItems.length} verfügbar)`);
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId("reminder_off").setLabel("🔕 Erinnerungen ausschalten").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("reminder_on").setLabel("🔔 Einschalten").setStyle(ButtonStyle.Success)
+      );
+
+      await user.send({ embeds: [embed], components: [row] });
       sentCount++;
-      
     } catch (e) {
       console.log(`⚠️ Konnte ${uid} nicht erreichen:`, e.message);
     }
-    
-    // 1 Sekunde warten zwischen Messages
-    await new Promise(r => setTimeout(r, 1000));
+
+    await new Promise(r => setTimeout(r, 1000)); // Discord nicht fluten
   }
-  
-  // Log in Channel senden
+
   if (sentCount > 0) {
-    try {
-      const { log } = require("./logger");
-      log(client, "INFO", "Erinnerungen gesendet", `18:00 Uhr Reminder verschickt\nEmpfänger: ${sentCount} User`);
-    } catch(e) { console.error("Log Fehler:", e.message); }
+    log(client, "INFO", "Erinnerungen gesendet", `${REMINDER_HOUR}:00 Uhr Reminder verschickt\nEmpfänger: ${sentCount} User`);
   }
   console.log(`🔔 Reminder fertig: ${sentCount} DMs gesendet`);
 }
 
-// Jede Stunde prüfen (sendet nur um 18 Uhr deutsche Zeit)
-function startReminderSystem(client) {
-  console.log("🔔 Erinnerungs-System gestartet (täglich 18:00 Uhr deutsche Zeit)");
-  
-  // Sofort einmal prüfen beim Start
-  checkAndSendReminders(client);
-  
-  // Dann jede Stunde prüfen
-  setInterval(() => {
-    checkAndSendReminders(client);
-  }, 60 * 60 * 1000); // Jede Stunde
-  
-  // Täglich um Mitternacht UTC: Map clearen für neuen Tag
-  setInterval(() => {
-    const now = new Date();
-    if (now.getUTCHours() === 0 && now.getUTCMinutes() < 60) {
-      remindersSentToday.clear();
-      console.log("🗑️ Reminder-Tracking für neuen Tag zurückgesetzt");
-    }
-  }, 60 * 60 * 1000);
+// Millisekunden bis zum nächsten 18:00 Uhr deutscher Zeit
+function msUntilNextReminder() {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  }).formatToParts(new Date());
+  const get = t => parseInt(parts.find(p => p.type === t).value, 10);
+  const nowSec = get("hour") * 3600 + get("minute") * 60 + get("second");
+  let diff = REMINDER_HOUR * 3600 - nowSec;
+  if (diff <= 5) diff += 86400;
+  return diff * 1000;
 }
 
-module.exports = { startReminderSystem };
+function startReminderSystem(client) {
+  function scheduleNext() {
+    const delay = msUntilNextReminder();
+    console.log(`🔔 Nächste Erinnerung in ${Math.floor(delay / 3600000)}h ${Math.floor((delay / 60000) % 60)}min (18:00 Uhr deutsche Zeit)`);
+    setTimeout(async () => {
+      try { await sendReminders(client); } catch (e) { console.error("Reminder Fehler:", e); }
+      scheduleNext();
+    }, delay);
+  }
+  scheduleNext();
+}
+
+module.exports = { startReminderSystem, handleReminderCommand, handleReminderButton };

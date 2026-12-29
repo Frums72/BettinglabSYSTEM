@@ -17,18 +17,13 @@ async function helpCommand(i) {
         inline: false
       },
       {
-        name: "💎 INVESTMENTS",
-        value: "`/betlabinvest <projekt> <anzahl>` - In Projekte investieren\n\n**Projekte:**\n🏪 SHOP (Sicher) - 5-10% Return\n🏭 FABRIK (Mittel) - 12-16% Return\n💎 CASINO (Hoch) - 20-28% Return",
-        inline: false
-      },
-      {
         name: "🎁 DAILY BELOHNUNGEN",
-        value: "`/betlabspin` - Daily Spin (gratis!)\n`Siehe #daily-rewards` - Daily Rewards (7-Tage Streak)\n`Siehe #quests` - Daily & Weekly Quests",
+        value: "`/betlabspin` - Daily Spin (gratis!)\n`/erinnerung <an/aus>` - Tägliche Erinnerungs-DM (18:00 Uhr) ein-/ausschalten\nDaily Rewards: automatisch bei deiner ersten Nachricht des Tages (per DM, 7-Tage-Streak)\n`Siehe #quests` - Daily & Weekly Quests",
         inline: false
       },
       {
         name: "💸 STEUER & JACKPOT",
-        value: "**Jedes Gambling/Investment zahlt 1% Steuer!**\nDafür nimmst du automatisch am **Weekly Jackpot** teil!\n\n📍 Siehe <#1505213996276645980> für aktuellen Stand\n🎰 Auslosung: Jeden Montag 08:00 Uhr",
+        value: "**Jedes Gambling zahlt 1% Steuer!**\nDafür nimmst du automatisch am **Weekly Jackpot** teil!\n\n📍 Siehe <#1505213996276645980> für aktuellen Stand\n🎰 Auslosung: Jeden Montag 08:00 Uhr",
         inline: false
       }
     )
@@ -56,18 +51,13 @@ async function teamhelpCommand(i) {
         inline: false
       },
       {
-        name: "💰 INVESTMENT MANAGEMENT",
-        value: "`/investreset <projekt>` - Projekt zurücksetzen\n\n**Projekte:**\n`shop` - Shop reset\n`fabrik` - Fabrik reset\n`casino` - Casino reset\n`all` - Alle zurücksetzen",
-        inline: false
-      },
-      {
         name: "🎁 GIVEAWAYS",
-        value: "`/giveaway <channel> <gewinn> [dauer]` - Giveaway starten\n\n**Beispiele:**\n`/giveaway #giveaways 500 Coins 60`\n`/giveaway #giveaways Nitro 120`",
+        value: "`/giveaway <gewinn> [dauer] [rolle] [mindest_level] [channel]` - Giveaway starten (im aktuellen Channel)\n\n**Beispiele:**\n`/giveaway gewinn:500 dauer:60`\n`/giveaway gewinn:Nitro dauer:120 rolle:@VIP`",
         inline: false
       },
       {
         name: "📊 SYSTEMS",
-        value: "**Automatische Systeme:**\n• Daily Leaderboard (08:00 UTC)\n• Weekly Jackpot (Montag 08:00 UTC)\n• Quest Reset (täglich/wöchentlich)\n• Investment Payouts (alle 10min)\n• Erinnerungen (alle 30min)",
+        value: "**Automatische Systeme:**\n• Weekly Jackpot (Montag 08:00 UTC)\n• Quest Reset (täglich/wöchentlich)\n• Erinnerungen (alle 30min)",
         inline: false
       }
     )

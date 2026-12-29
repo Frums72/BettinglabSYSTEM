@@ -22,6 +22,46 @@ const tickets = new Map();
 const userTickets = new Map();
 const PRIORITY_LEVELS = ["keine", "Low", "Medium", "High"];
 
+
+const creating = new Set();
+let numberLock = Promise.resolve();
+
+// Fortlaufende Ticket-Nummer pro Kategorie (Counter in Supabase + Sicherheitsnetz über vorhandene Channels)
+function nextTicketNumber(guild, prefix) {
+  const run = numberLock.then(async function() {
+    let counter = 0;
+    let rows = [];
+    const { data, error } = await supabase.from("ticket_counters").select("*").eq("category", prefix);
+    if (error) {
+      console.error("❌ ticket_counters lesen:", error.message);
+    } else if (data) {
+      rows = data;
+      counter = Math.max(0, ...data.map(function(r) { return Number(r.next_number) || 0; }));
+    }
+
+    let maxExisting = 0;
+    const re = new RegExp("^" + prefix + "-(\\d+)$");
+    guild.channels.cache.forEach(function(ch) {
+      const m = ch.name.match(re);
+      if (m) maxExisting = Math.max(maxExisting, parseInt(m[1], 10));
+    });
+
+    const number = Math.max(counter, maxExisting + 1, 1);
+
+    let res;
+    if (rows.length > 0) {
+      res = await supabase.from("ticket_counters").update({ next_number: number + 1 }).eq("category", prefix);
+    } else {
+      res = await supabase.from("ticket_counters").insert({ category: prefix, next_number: number + 1 });
+    }
+    if (res.error) console.error("❌ ticket_counters schreiben:", res.error.message);
+
+    return number;
+  });
+  numberLock = run.catch(function() {});
+  return run;
+}
+
 // FIX: Tickets nach Bot-Restart wiederherstellen
 async function restoreTickets(guild, client) {
   try {
@@ -29,6 +69,7 @@ async function restoreTickets(guild, client) {
     if (!category || category.type !== ChannelType.GuildCategory) return;
 
     let restored = 0;
+    const toRestore = [];
     category.children.cache.forEach(function(channel) {
       // Nur Text-Channels die mit "ticket-" beginnen
       if (channel.type !== ChannelType.GuildText) return;
@@ -49,19 +90,34 @@ async function restoreTickets(guild, client) {
 
       if (!creatorId) return;
 
-      // In Maps eintragen
-      userTickets.set(creatorId, channel.id);
-      tickets.set(channel.id, {
-        category: "Unknown",
+      const prefix = channel.name.split("-")[0];
+      const catNames = { support: "Support", promo: "Promo", bewerbung: "Bewerbung", bug: "Bug" };
+      const data = {
+        category: catNames[prefix] || "Unknown",
         creator: creatorId,
         claimedBy: null,
         priority: "keine",
         messageId: null,
         createdAt: channel.createdTimestamp || Date.now()
-      });
+      };
 
+      userTickets.set(creatorId, channel.id);
+      tickets.set(channel.id, data);
+      toRestore.push({ channel, data });
       restored++;
     });
+
+    // Die Ticket-Nachricht mit den Buttons wiederfinden, damit Claim/Priority nach Neustart weiter funktionieren
+    for (const item of toRestore) {
+      try {
+        const msgs = await item.channel.messages.fetch({ limit: 20, after: "0" });
+        const botMsg = msgs.find(function(m) {
+          return m.author.id === client.user.id && m.components.length > 0 &&
+            m.components.some(function(r) { return r.components.some(function(c) { return c.customId === "claim_ticket"; }); });
+        });
+        if (botMsg) item.data.messageId = botMsg.id;
+      } catch (e) { /* Channel nicht lesbar */ }
+    }
 
     if (restored > 0) {
       log(client, "INFO", "Tickets wiederhergestellt",
@@ -159,42 +215,33 @@ async function handleInteraction(i, client) {
 
     const category = i.values[0];
     
-    // Hole oder erstelle Counter für diese Kategorie
-    const categoryPrefix = category.toLowerCase().replace(" ", "-").replace("bug report", "bug");
-    const { data: counterData } = await supabase
-      .from("ticket_counters")
-      .select("*")
-      .eq("category", categoryPrefix)
-      .single();
-    
-    let ticketNumber = 1;
-    if (counterData) {
-      ticketNumber = counterData.next_number;
-    } else {
-      // Erste Kategorie - erstelle Counter
-      await supabase.from("ticket_counters").insert({
-        category: categoryPrefix,
-        next_number: 2
-      });
+    if (creating.has(i.user.id)) {
+      return i.editReply({ content: "Dein Ticket wird gerade erstellt, bitte einen Moment Geduld." });
     }
-    
-    // Erhöhe Counter
-    await supabase.from("ticket_counters").update({
-      next_number: ticketNumber + 1
-    }).eq("category", categoryPrefix);
-    
-    const safeName = (categoryPrefix + "-" + ticketNumber).slice(0, 100);
+    creating.add(i.user.id);
 
-    const channel = await i.guild.channels.create({
-      name: safeName,
-      type: ChannelType.GuildText,
-      parent: CATEGORY_ID,
-      permissionOverwrites: [
-        { id: i.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
-        { id: i.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] },
-        { id: SUPPORT_ROLE_ID, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] }
-      ]
-    });
+    let channel;
+    try {
+      const categoryPrefix = category.toLowerCase().replace(/\s+/g, "-").replace("bug-report", "bug");
+      const ticketNumber = await nextTicketNumber(i.guild, categoryPrefix);
+      const safeName = (categoryPrefix + "-" + ticketNumber).slice(0, 100);
+
+      channel = await i.guild.channels.create({
+        name: safeName,
+        type: ChannelType.GuildText,
+        parent: CATEGORY_ID,
+        permissionOverwrites: [
+          { id: i.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
+          { id: i.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] },
+          { id: SUPPORT_ROLE_ID, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] }
+        ]
+      });
+    } catch (e) {
+      creating.delete(i.user.id);
+      console.error("Ticket-Erstellung Fehler:", e);
+      log(client, "ERROR", "Ticket konnte nicht erstellt werden", e.message, i.user);
+      return i.editReply({ content: "❌ Das Ticket konnte nicht erstellt werden. Bitte versuche es später nochmal oder melde dich beim Team." });
+    }
 
     const d = {
       category: category,
@@ -207,6 +254,7 @@ async function handleInteraction(i, client) {
 
     tickets.set(channel.id, d);
     userTickets.set(i.user.id, channel.id);
+    creating.delete(i.user.id);
 
     await channel.send("<@" + i.user.id + "> <@&" + SUPPORT_ROLE_ID + ">");
 

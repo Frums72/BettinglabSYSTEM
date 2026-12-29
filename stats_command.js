@@ -21,43 +21,6 @@ async function betlabstats(i) {
   desc += `• **Level:** ${lvl.level} (XP: ${lvl.xp}/${xpNeeded})\n`;
   desc += `• **Total XP:** ${lvl.total_xp.toLocaleString()}\n\n`;
   
-  // Aktive Investments
-  const { data: investments } = await supabase
-    .from("active_investments")
-    .select("*")
-    .eq("user_id", uid);
-  
-  if (investments && investments.length > 0) {
-    desc += `## 📈 AKTIVE INVESTMENTS\n`;
-    
-    for (const inv of investments) {
-      const config = {
-        shop: { name: "🏪 SHOP", emoji: "🏪" },
-        fabrik: { name: "🏭 FABRIK", emoji: "🏭" },
-        casino: { name: "💎 CASINO", emoji: "💎" }
-      }[inv.project];
-      
-      const endTime = new Date(inv.end_time);
-      const now = new Date();
-      const diff = endTime - now;
-      const hours = Math.floor(diff / 1000 / 60 / 60);
-      const minutes = Math.floor((diff / 1000 / 60) % 60);
-      
-      const expectedReturn = Math.floor(inv.amount * (inv.return_percent / 100));
-      
-      desc += `${config.name}: **${inv.amount.toLocaleString()} Coins**\n`;
-      desc += `   → Auszahlung in **${hours}h ${minutes}min**\n`;
-      desc += `   → Erwartung: **+${expectedReturn.toLocaleString()} Coins** (${inv.return_percent}%)\n`;
-      if (inv.fail_chance > 0) {
-        desc += `   → Risiko: ${inv.fail_chance}% Fail (-${inv.fail_loss}%)\n`;
-      }
-      desc += `\n`;
-    }
-  } else {
-    desc += `## 📈 AKTIVE INVESTMENTS\n`;
-    desc += `*Keine aktiven Investments*\n\n`;
-  }
-  
   // Daily Rewards
   const { data: daily } = await supabase.from("daily_rewards").select("*").eq("user_id", uid).single();
   

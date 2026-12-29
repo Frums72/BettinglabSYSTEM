@@ -34,38 +34,12 @@ async function addTaxToJackpot(userId, amount, source, client) {
     total_tax_paid: (await getTaxPaid(userId)) + tax
   });
   
-  // Channel Update
-  try {
-    const ch = await client.channels.fetch(JACKPOT_CHANNEL);
-    if (ch) {
-      const user = await client.users.fetch(userId);
-      const newTotal = (jackpotData?.total || 0) + tax;
-      const participantCount = await getParticipantCount();
-      
-      const embed = new EmbedBuilder()
-        .setColor(0xF1C40F)
-        .setTitle("💰 JACKPOT ERHÖHT!")
-        .setDescription(`**${user.username}** hat **${tax} Coins** Steuer gezahlt!\n\n🎰 **AKTUELLER JACKPOT**\n**${newTotal.toLocaleString()} Coins**\n\n🎟️ **Teilnehmer:** ${participantCount}\n📅 **Auslosung:** Montag 08:00 Uhr`)
-        .setThumbnail(user.displayAvatarURL())
-        .setTimestamp();
-      
-      await ch.send({ embeds: [embed] });
-    }
-  } catch (e) {
-    console.error("Jackpot announcement error:", e);
-  }
-  
   return tax;
 }
 
 async function getTaxPaid(userId) {
   const { data } = await supabase.from("jackpot_participants").select("*").eq("user_id", userId).single();
   return data?.total_tax_paid || 0;
-}
-
-async function getParticipantCount() {
-  const { data } = await supabase.from("jackpot_participants").select("user_id");
-  return data?.length || 0;
 }
 
 async function drawWeeklyJackpot(client) {

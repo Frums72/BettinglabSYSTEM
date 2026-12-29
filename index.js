@@ -14,12 +14,11 @@ const { startEmbedBuilder, handleEmbedBuilder } = require("./embedbuilder");
 const { handleMessage: handleAutomod } = require("./automod");
 const { handleMessage: handleLevelMessage, handleReaction, handleCommand: handleLevelCommand, handleBlackjackButton, handleHighLowButton, handleRaceButton } = require("./levels");
 const { handleDailySpinButton } = require("./dailyspin");
-const { handleGiveawayReaction, handleGiveawayDraw } = require("./giveaway");
-const { handleInvestmentButton, startInvestmentSystem } = require("./investments");
-const { startReminderSystem } = require("./reminders");
+const { handleGiveawayDraw, initGiveaways, BTN_PREFIX } = require("./giveaway");
+const { startReminderSystem, handleReminderButton } = require("./reminders");
 const { startLeaderboardSystem } = require("./leaderboard");
 const { handleCommand: handleModCommand } = require("./moderation");
-const { postDailyRewards, handleDailyButton } = require("./dailyrewards");
+const { autoDailyReward } = require("./dailyrewards");
 const { postDailyQuests, postWeeklyQuests, handleQuestButton, handleQuestClaim } = require("./quests");
 const { handleProofCommand, sendProofInfoMessage } = require("./proof");
 
@@ -132,18 +131,18 @@ const commands = [
   new SlashCommandBuilder()
     .setName("giveaway")
     .setDescription("Starte ein Giveaway!")
-    .addChannelOption(o => o.setName("channel").setDescription("In welchem Channel?").setRequired(true))
-    .addStringOption(o => o.setName("gewinn").setDescription("Was gibt es zu gewinnen? (z.B. '500 Coins' oder 'Nitro')").setRequired(true))
-    .addIntegerOption(o => o.setName("dauer").setDescription("Dauer in Minuten (Standard: 60)").setMinValue(1)),
+    .addStringOption(o => o.setName("gewinn").setDescription("Was gibt es zu gewinnen? (z.B. '500' oder '500 Coins' für Coins, sonst Text)").setRequired(true))
+    .addIntegerOption(o => o.setName("dauer").setDescription("Dauer in Minuten (Standard: 60)").setMinValue(1))
+    .addRoleOption(o => o.setName("rolle").setDescription("Nur User mit dieser Rolle dürfen teilnehmen"))
+    .addIntegerOption(o => o.setName("mindest_level").setDescription("Mindest-Level zum Teilnehmen").setMinValue(1))
+    .addChannelOption(o => o.setName("channel").setDescription("Anderer Channel? (Standard: der aktuelle)")),
   new SlashCommandBuilder()
-    .setName("betlabinvest")
-    .setDescription("Investiere in Projekte!")
-    .addStringOption(o => o.setName("projekt").setDescription("Welches Projekt?").setRequired(true).addChoices(
-      { name: "🏪 SHOP (Sicher)", value: "shop" },
-      { name: "🏭 FABRIK (Mittel)", value: "fabrik" },
-      { name: "💎 CASINO (Hoch)", value: "casino" }
-    ))
-    .addIntegerOption(o => o.setName("anzahl").setDescription("Wie viele Coins investieren?").setRequired(true).setMinValue(100)),
+    .setName("erinnerung")
+    .setDescription("Tägliche Erinnerungs-DM an- oder ausschalten")
+    .addStringOption(o => o.setName("modus").setDescription("An oder aus?").setRequired(true).addChoices(
+      { name: "🔔 An", value: "an" },
+      { name: "🔕 Aus", value: "aus" }
+    )),
   new SlashCommandBuilder()
     .setName("betlabeditcoins")
     .setDescription("Coins manuell setzen (Team Only)")
@@ -157,15 +156,6 @@ const commands = [
   new SlashCommandBuilder()
     .setName("betlabstats")
     .setDescription("Deine komplette Statistik!"),
-  new SlashCommandBuilder()
-    .setName("investreset")
-    .setDescription("Projekt zurücksetzen (Team Only)")
-    .addStringOption(o => o.setName("projekt").setDescription("Welches Projekt?").setRequired(true).addChoices(
-      { name: "🏪 SHOP", value: "shop" },
-      { name: "🏭 FABRIK", value: "fabrik" },
-      { name: "💎 CASINO", value: "casino" },
-      { name: "🔄 ALLE", value: "all" }
-    )),
   new SlashCommandBuilder()
     .setName("betlabranking")
     .setDescription("TOP 5 Rankings")
@@ -199,22 +189,15 @@ client.once("clientReady", async function() {
   console.log("🚀 Online als " + client.user.tag);
   
   for (const guild of client.guilds.cache.values()) {
-    await cacheInvites(guild);
-    await updateStats(guild, client);
-    await restoreTickets(guild, client);
+    try { await cacheInvites(guild); } catch (e) { console.error("cacheInvites Fehler:", e.message); }
+    try { await updateStats(guild, client); } catch (e) { console.error("updateStats Fehler:", e.message); }
+    try { await restoreTickets(guild, client); } catch (e) { console.error("restoreTickets Fehler:", e.message); }
   }
   
   // Auto-Post Daily/Weekly
   if (!postsAlreadyDone) {
     postsAlreadyDone = true;
     console.log("📋 Starte Auto-Post...");
-    
-    try {
-      await postDailyRewards(client);
-      console.log("✅ Daily Rewards gepostet");
-    } catch(e) {
-      console.error("❌ Daily Rewards Fehler:", e);
-    }
     
     try {
       await postDailyQuests(client);
@@ -239,11 +222,23 @@ client.once("clientReady", async function() {
   // Reminder System starten
   startReminderSystem(client);
   
-  // Leaderboard System starten
+  // Neue Daily/Weekly Quests jeden Tag um 00:00 UTC (vorher nur beim Bot-Neustart)
+  (function scheduleQuestReset() {
+    const n = new Date();
+    const next = new Date(n);
+    next.setUTCHours(24, 0, 10, 0);
+    setTimeout(async function() {
+      try { await postDailyQuests(client); } catch (e) { console.error("Daily Quests Reset Fehler:", e); }
+      try { await postWeeklyQuests(client); } catch (e) { console.error("Weekly Quests Reset Fehler:", e); }
+      scheduleQuestReset();
+    }, next - n);
+  })();
+
+  // Weekly Rewards + Jackpot (ohne Channel-Nachricht)
   startLeaderboardSystem(client);
-  
-  // Investment System starten
-  startInvestmentSystem(client);
+
+  // Laufende Giveaways wiederfinden
+  initGiveaways(client);
   
   // Proof Info Message senden
   sendProofInfoMessage(client);
@@ -273,6 +268,7 @@ client.on("guildMemberUpdate", async function(oldMember, newMember) {
 client.on("messageCreate", async function(message) {
   try {
     await handleAutomod(message, client);
+    await autoDailyReward(message); // vor dem Level-System, damit sich die Coin-Updates nicht überschreiben
     await handleLevelMessage(message, client);
   } catch(e) {
     console.error("Message Handler Fehler:", e);
@@ -282,6 +278,12 @@ client.on("messageCreate", async function(message) {
 
 client.on("interactionCreate", async function(i) {
   try {
+    // Erinnerungs-Buttons (kommen aus DMs)
+    if (i.isButton() && (i.customId === "reminder_off" || i.customId === "reminder_on")) {
+      await handleReminderButton(i);
+      return;
+    }
+
     if (i.isChatInputCommand()) {
       // Embed Builder
       if (i.commandName === "betlabsend") return startEmbedBuilder(i);
@@ -305,12 +307,6 @@ client.on("interactionCreate", async function(i) {
     // Embed Builder Interactions
     const ebHandled = await handleEmbedBuilder(i);
     if (ebHandled !== false) return;
-    
-    // Daily Rewards Buttons
-    if (i.customId && i.customId.startsWith("daily_claim_")) {
-      await handleDailyButton(i);
-      return;
-    }
     
     // Blackjack Buttons
     if (i.customId && (i.customId === "bj_hit" || i.customId === "bj_stand" || i.customId === "bj_double" || i.customId === "bj_surrender")) {
@@ -336,14 +332,8 @@ client.on("interactionCreate", async function(i) {
       return;
     }
     
-    // Investment Buttons
-    if (i.customId && (i.customId === "invest_confirm" || i.customId === "invest_cancel")) {
-      await handleInvestmentButton(i, client);
-      return;
-    }
-    
     // Giveaway Draw Button
-    if (i.customId === "giveaway_draw") {
+    if (i.customId && i.customId.startsWith(BTN_PREFIX)) {
       await handleGiveawayDraw(i);
       return;
     }
@@ -373,7 +363,6 @@ client.on("messageReactionAdd", async function(reaction, user) {
   try {
     if (reaction.partial) await reaction.fetch();
     await handleReaction(reaction, user, client);
-    await handleGiveawayReaction(reaction, user, client);
   } catch(e) {
     console.error("Reaction Fehler:", e);
   }
