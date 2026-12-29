@@ -3,6 +3,8 @@ const { log } = require("./logger");
 
 const WELCOME_CHANNEL = "1587541184203456726";
 const RULES_CHANNEL = "1496997223962251415";
+const START_CHANNEL = "1496996255438471168";
+const TICKET_CHANNEL = "1496997821637853337";
 const COLOR = 0xE67E22;
 
 function buildWelcome(member) {
@@ -14,11 +16,12 @@ function buildWelcome(member) {
       `Hey ${member}, schön, dass du da bist!\n` +
       `Du bist unsere **Nummer ${nr}** im Team von **Bettinglab**!\n\n` +
       `🥅 **Dein Spielplan:**\n` +
+      `> 🔓 Starte hier zum Freischalten: <#${START_CHANNEL}>\n` +
       `> 📜 Lies dir die Regeln durch: <#${RULES_CHANNEL}>\n` +
       `> 🤝 **Fair Play** gilt für alle unsere Mitglieder!\n` +
       `> 💬 Sag **Hallo** und stell dich kurz vor, so sind wir bei uns familiär!\n` +
       `> ⚽ Diskutiere über **Spiele, Tipps & Transfers**!\n` +
-      `> 🎫 Bei Fragen hilft dir unser **Support-Team** per Ticket`
+      `> 🎫 Bei Fragen hilft dir unser **Support-Team**: <#${TICKET_CHANNEL}>`
     )
     .setThumbnail(member.user.displayAvatarURL({ size: 128 }))
     .setFooter({ text: `Bettinglab • Mitglied #${nr}` });
