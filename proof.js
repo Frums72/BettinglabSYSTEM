@@ -5,6 +5,8 @@ const { log } = require("./logger");
 const PROOF_CHANNEL_ID = "1518910743087546478";
 const BETLAB_ROLE_ID = "963871826637905991";
 const COLOR = 0xE67E22;
+const INFO_TITLE = "✅ BETLAB PROOF SYSTEM";
+const INFO_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 const IMAGE = "https://s1.directupload.eu/images/260424/twd9ydz3.jpg";
 
 async function sendProofInfoMessage(client) {
@@ -17,19 +19,26 @@ async function sendProofInfoMessage(client) {
       return;
     }
 
-    // Lösche alte Infos (limit 5)
-    try {
-      const msgs = await ch.messages.fetch({ limit: 10 });
-      const oldInfos = msgs.filter(m => m.author.bot && m.pinned);
-      for (const msg of oldInfos.values()) {
-        await msg.unpin().catch(() => {});
-        await msg.delete().catch(() => {});
-      }
-    } catch(e) {}
+    // Vorhandene Info-Nachrichten suchen (angepinnt oder unter den letzten 100).
+    // Lässt sich der Channel nicht lesen, wird lieber nichts gepostet als doppelt.
+    const recent = await ch.messages.fetch({ limit: 100 });
+    const pins = await ch.messages.fetchPins().catch(() => ({ items: [] }));
+    const found = new Map();
+    for (const m of [...recent.values(), ...pins.items.map(p => p.message)]) {
+      if (m.author.id === client.user.id && m.embeds[0]?.title === INFO_TITLE) found.set(m.id, m);
+    }
+    const infos = [...found.values()].sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+    
+    // Höchstens 1x pro Woche neu posten, auch bei vielen Neustarts
+    if (infos[0] && Date.now() - infos[0].createdTimestamp < INFO_INTERVAL_MS) {
+      console.log("⏭️ Proof Info-Nachricht ist jünger als 7 Tage, überspringe");
+      return;
+    }
+    for (const m of infos) await m.delete().catch(() => {});
 
     const infoEmbed = new EmbedBuilder()
       .setColor(COLOR)
-      .setTitle("✅ BETLAB PROOF SYSTEM")
+      .setTitle(INFO_TITLE)
       .setDescription(
         "Willkommen im Proof Channel!\n\n" +
         "Hier können Mitglieder ihre Einzahlungen/Auszahlungen teilen, um für Transparenz zu sorgen und zu zeigen, dass wir legitim sind.\n\n" +
