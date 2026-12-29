@@ -1,6 +1,5 @@
 const { EmbedBuilder } = require("discord.js");
 const supabase = require("./db");
-const { getActiveQuests } = require("./quests");
 
 async function betlabstats(i) {
   await i.deferReply({ flags: 64 });
@@ -60,20 +59,6 @@ async function betlabstats(i) {
     desc += `• **Nächster Spin:** ✅ Verfügbar!\n`;
   }
   desc += `\n`;
-  
-  // Quests
-  const quests = await getActiveQuests(true);
-  if (quests.length > 0) {
-    const { data: rows } = await supabase.from("daily_quest_progress").select("*").eq("user_id", uid).in("quest_id", quests.map(q => q.id));
-    const byId = new Map((rows || []).map(p => [p.quest_id, p]));
-    const done = quests.filter(q => byId.get(q.id)?.completed).length;
-    
-    desc += `## 📋 DAILY QUESTS (${done}/${quests.length})\n`;
-    for (const q of quests) {
-      const p = byId.get(q.id);
-      desc += `${p?.completed ? "✅" : "⏳"} ${q.description} (${p?.progress || 0}/${q.requirement})\n`;
-    }
-  }
   
   const embed = new EmbedBuilder()
     .setColor(0x5865F2)

@@ -84,7 +84,7 @@ async function sendReminders(client) {
         .setColor(0xF1C40F)
         .setTitle("🔔 Erinnerung – gratis Coins!")
         .setDescription(
-          `Hey ${user.username}! 👋\n\n${line}\n\n📋 Vergiss auch deine **Daily Quests** nicht – dafür gibt es extra Belohnungen!\n\n` +
+          `Hey ${user.username}! 👋\n\n${line}\n\n` +
           `🔕 Keine Erinnerungen mehr? Drück unten auf den Button oder nutze \`/erinnerung modus:aus\`.\n` +
           `🔔 Wieder einschalten geht jederzeit mit \`/erinnerung modus:an\`.`
         )

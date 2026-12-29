@@ -1,14 +1,12 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
-const { trackProgress, trackGame } = require("./quests");
 
 // Steuer Helper
 async function applyTax(userId, amount, source, client) {
   const { calculateTax, addTaxToJackpot } = require("./jackpot");
   const tax = calculateTax(amount);
   await addTaxToJackpot(userId, amount, source, client);
-  await trackProgress(userId, "tax_paid", tax);
   return tax;
 }
 
@@ -36,8 +34,6 @@ const LEVEL_ROLES = {
 const msgCd = new Map();
 const reactCd = new Map();
 const cfXpCd = new Map();
-const reactQuestCd = new Map();
-const cfStreak = new Map(); // userId -> Coinflip-Siege in Folge
 
 function getCoinReward(l) {
   if(l===100)return 10;
@@ -115,8 +111,6 @@ async function handleMessage(msg,client) {
   const{level:newL,currentXp:cx}=getLevelFromTotalXp(ntx);
   
   await saveUser(uid,cx,newL,d.coins,ntx,d.xp_boost,d.xp_boost_until);
-  await trackProgress(uid,"messages",1);
-  await trackProgress(uid,"xp",xpG);
   
   if(newL>oldL){
     const coinsE=getCoinReward(newL);
@@ -127,11 +121,6 @@ async function handleMessage(msg,client) {
 async function handleReaction(react,user,client) {
   if(user.bot||!react.message.guildId)return;
   const uid=user.id,now=Date.now();
-  // Quest zählt max. 1x pro Minute (wie bei Nachrichten), XP gibt es nur alle 5 Minuten
-  if(!reactQuestCd.get(uid)||now-reactQuestCd.get(uid)>=MSG_CD){
-    reactQuestCd.set(uid,now);
-    await trackProgress(uid,"reactions",1);
-  }
   if(reactCd.get(uid)&&now-reactCd.get(uid)<REACTION_CD)return;
   reactCd.set(uid,now);
   
@@ -143,7 +132,6 @@ async function handleReaction(react,user,client) {
   const{level:newL,currentXp:cx}=getLevelFromTotalXp(ntx);
   
   await saveUser(uid,cx,newL,d.coins,ntx,d.xp_boost,d.xp_boost_until);
-  await trackProgress(uid,"xp",xpG);
   
   if(newL>oldL){
     const coinsE=getCoinReward(newL);
@@ -294,15 +282,10 @@ async function betlabcf(i, client) {
     const ntx=d.total_xp+xpG;
     const{level:newL,currentXp:cx}=getLevelFromTotalXp(ntx);
     await saveUser(i.user.id,cx,newL,newC,ntx,d.xp_boost,d.xp_boost_until);
-    await trackProgress(i.user.id,"xp",xpG);
   }else{
     await saveUser(i.user.id,d.xp,d.level,newC,d.total_xp,d.xp_boost,d.xp_boost_until);
   }
   
-  const streak=won?(cfStreak.get(i.user.id)||0)+1:0;
-  cfStreak.set(i.user.id,streak);
-  await trackGame(i.user.id,"coinflip",amt,won?netWin:0);
-  await trackProgress(i.user.id,"coinflip_streak",streak,"max");
   
   // Ergebnis Embed
   let resultDesc = `**Einsatz:** ${amt} Coins\n\n`;
@@ -533,12 +516,10 @@ async function betlabdice(i, client) {
     const ntx=d.total_xp+xpG;
     const{level:newL,currentXp:cx}=getLevelFromTotalXp(ntx);
     await saveUser(i.user.id,cx,newL,newC,ntx,d.xp_boost,d.xp_boost_until);
-    await trackProgress(i.user.id,"xp",xpG);
   }else{
     await saveUser(i.user.id,d.xp,d.level,newC,d.total_xp,d.xp_boost,d.xp_boost_until);
   }
   
-  await trackGame(i.user.id,"dice",amt,won?netWin:0);
   
   let resultDesc=`**Einsatz:** ${amt} Coins\n**Deine Wahl:** ${guess}\n**Gewürfelt:** ${DICE_EMOJI[rolled-1]} **${rolled}**\n\n`;
   if(won){
@@ -735,7 +716,6 @@ async function handleBlackjackButton(i,client){
     const newC=coins-bet+returnAmount;
     const d=await getUser(i.user.id);
     await saveUser(i.user.id,d.xp,d.level,newC,d.total_xp,d.xp_boost,d.xp_boost_until);
-    await trackGame(i.user.id,"blackjack",bet,0);
     
     let desc=`**Einsatz:** ${bet} Coins\n\n`;
     desc+=`**Deine Hand:** ${showHand(playerHand)}\n**Wert:** ${handValue(playerHand)}\n\n`;
@@ -785,7 +765,6 @@ async function bjBlackjack(i,playerHand,dealerHand,bet,d){
   const newC=d.coins+netWin;
   
   await saveUser(i.user.id,d.xp,d.level,newC,d.total_xp,d.xp_boost,d.xp_boost_until);
-  await trackGame(i.user.id,"blackjack",bet,netWin);
   
   let desc=`**Einsatz:** ${bet} Coins\n\n`;
   desc+=`**Deine Hand:** ${showHand(playerHand)}\n**Wert:** 21\n\n`;
@@ -811,7 +790,6 @@ async function bjBust(i,playerHand,dealerHand,bet,coins){
   const newC=coins-bet;
   const d=await getUser(i.user.id);
   await saveUser(i.user.id,d.xp,d.level,newC,d.total_xp,d.xp_boost,d.xp_boost_until);
-  await trackGame(i.user.id,"blackjack",bet,0);
   
   const pVal=handValue(playerHand);
   
@@ -859,7 +837,6 @@ async function bjResolve(i,playerHand,dealerHand,bet,coins){
       const ntx=d.total_xp+xpG;
       const{level:newL,currentXp:cx}=getLevelFromTotalXp(ntx);
       await saveUser(i.user.id,cx,newL,newC,ntx,d.xp_boost,d.xp_boost_until);
-      await trackProgress(i.user.id,"xp",xpG);
     }else{
       await saveUser(i.user.id,d.xp,d.level,newC,d.total_xp,d.xp_boost,d.xp_boost_until);
     }
@@ -875,7 +852,6 @@ async function bjResolve(i,playerHand,dealerHand,bet,coins){
     await saveUser(i.user.id,d.xp,d.level,newC,d.total_xp,d.xp_boost,d.xp_boost_until);
   }
   
-  await trackGame(i.user.id,"blackjack",bet,netWin);
   
   let desc=`**Einsatz:** ${bet} Coins\n\n`;
   desc+=`**Deine Hand:** ${showHand(playerHand)}\n**Wert:** ${pVal}\n\n`;
@@ -985,12 +961,10 @@ async function handleHighLowButton(i, client) {
       const ntx = d.total_xp + xpG;
       const {level: newL, currentXp: cx} = getLevelFromTotalXp(ntx);
       await saveUser(i.user.id, cx, newL, newC, ntx, d.xp_boost, d.xp_boost_until);
-      await trackProgress(i.user.id, "xp", xpG);
     } else {
       await saveUser(i.user.id, d.xp, d.level, newC, d.total_xp, d.xp_boost, d.xp_boost_until);
     }
     
-    await trackGame(i.user.id, "highlow", bet, netProfit);
     
     let desc = `**Einsatz:** ${bet} Coins\n**Runden geschafft:** ${round}\n**Multiplikator:** ${multi}x\n\n`;
     desc += `# 💰 AUSGEZAHLT!\n\n✅ **Gewinn:** +${profit} Coins`;
@@ -1038,7 +1012,6 @@ async function handleHighLowButton(i, client) {
     const d = await getUser(i.user.id);
     await saveUser(i.user.id, d.xp, d.level, newC, d.total_xp, d.xp_boost, d.xp_boost_until);
     
-    await trackGame(i.user.id, "highlow", bet, 0);
     
     let loseDesc = `**Einsatz:** ${bet} Coins\n**Runden geschafft:** ${round}\n\n`;
     loseDesc += `**Letzte Zahl:** ${currentNum}\n**Neue Zahl:** ${newNum}\n\n`;
@@ -1064,7 +1037,6 @@ async function handleHighLowButton(i, client) {
   game.round = newRound;
   game.currentNum = newNum;
   game.history.push(newNum);
-  await trackProgress(i.user.id, "highlow_streak", newRound, "max");
   
   let nextDesc = `**Einsatz:** ${bet} Coins\n**Runde:** ${newRound + 1}\n**Multiplikator:** ${multi}x\n\n`;
   nextDesc += `# 🎲 AKTUELLE ZAHL: **${newNum}**\n\n`;
@@ -1276,7 +1248,6 @@ async function handleRaceButton(i, client) {
       const ntx = d.total_xp + xpG;
       const {level: newL, currentXp: cx} = getLevelFromTotalXp(ntx);
       await saveUser(i.user.id, cx, newL, newC, ntx, d.xp_boost, d.xp_boost_until);
-      await trackProgress(i.user.id, "xp", xpG);
     } else {
       await saveUser(i.user.id, d.xp, d.level, newC, d.total_xp, d.xp_boost, d.xp_boost_until);
     }
@@ -1284,7 +1255,6 @@ async function handleRaceButton(i, client) {
     await saveUser(i.user.id, d.xp, d.level, newC, d.total_xp, d.xp_boost, d.xp_boost_until);
   }
   
-  await trackGame(i.user.id, "race", bet, netProfit);
   
   // Ergebnis Embed
   let desc3 = `**Einsatz:** ${bet} Coins\n**Deine Wahl:** ${selected.emoji} **${selected.name}**\n\n`;

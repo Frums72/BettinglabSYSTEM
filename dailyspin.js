@@ -1,7 +1,6 @@
 const { EmbedBuilder, ButtonBuilder, ActionRowBuilder, ButtonStyle } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
-const { trackProgress } = require("./quests");
 
 const SPIN_REWARDS = [
   { coins: 5, chance: 30, emoji: "🟢" },
@@ -100,7 +99,6 @@ async function handleDailySpinButton(i) {
   } else {
     await supabase.from("levels").upsert({ user_id: i.user.id, xp: 0, level: 0, coins: newCoins, total_xp: 0, xp_boost: 0, xp_boost_until: null });
   }
-  await trackProgress(i.user.id, "daily_spins", 1);
   
   const resultEmbed = new EmbedBuilder()
     .setColor(0x57F287)

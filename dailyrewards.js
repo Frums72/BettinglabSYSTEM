@@ -1,7 +1,6 @@
 const { EmbedBuilder } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
-const { trackProgress } = require("./quests");
 
 const DAILY_REWARDS = [
   { day: 1, coins: 5, xp: 50, boost: 0, boostHours: 0 },
@@ -61,7 +60,6 @@ async function autoDailyReward(msg) {
       xp_boost_until: xpBoostUntil
     });
 
-    try { await trackProgress(uid, "daily_rewards_claimed", 1); await trackProgress(uid, "daily_streak", day, "max"); } catch (e) { /* Quest-Tracking ist optional */ }
 
     let desc = `**Tag ${day} von 7**\n\n🪙 **+${reward.coins} Coins**\n✨ **+${reward.xp} XP**`;
     if (reward.boost > 0) desc += `\n⚡ **+${reward.boost}% XP Boost** (${reward.boostHours}h aktiv!)`;

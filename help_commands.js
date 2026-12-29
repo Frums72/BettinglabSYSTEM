@@ -18,7 +18,7 @@ async function helpCommand(i) {
       },
       {
         name: "🎁 DAILY BELOHNUNGEN",
-        value: "`/betlabspin` - Daily Spin (gratis!)\n`/erinnerung <an/aus>` - Tägliche Erinnerungs-DM (18:00 Uhr) ein-/ausschalten\nDaily Rewards: automatisch bei deiner ersten Nachricht des Tages (per DM, 7-Tage-Streak)\n`Siehe #quests` - Daily & Weekly Quests",
+        value: "`/betlabspin` - Daily Spin (gratis!)\n`/erinnerung <an/aus>` - Tägliche Erinnerungs-DM (18:00 Uhr) ein-/ausschalten\nDaily Rewards: automatisch bei deiner ersten Nachricht des Tages (per DM, 7-Tage-Streak)",
         inline: false
       },
       {
@@ -57,7 +57,7 @@ async function teamhelpCommand(i) {
       },
       {
         name: "📊 SYSTEMS",
-        value: "**Automatische Systeme:**\n• Weekly Jackpot (Montag 08:00 UTC)\n• Quest Reset (täglich/wöchentlich)\n• Erinnerungen (täglich 18:00 Uhr)",
+        value: "**Automatische Systeme:**\n• Weekly Jackpot (Montag 08:00 UTC)\n• Erinnerungen (täglich 18:00 Uhr)",
         inline: false
       }
     )

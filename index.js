@@ -20,7 +20,6 @@ const { startReminderSystem, handleReminderButton } = require("./reminders");
 const { startLeaderboardSystem } = require("./leaderboard");
 const { handleCommand: handleModCommand } = require("./moderation");
 const { autoDailyReward } = require("./dailyrewards");
-const { postDailyQuests, postWeeklyQuests, handleQuestButton, handleQuestClaim } = require("./quests");
 const { handleProofCommand, sendProofInfoMessage } = require("./proof");
 
 const TOKEN     = process.env.TOKEN;
@@ -187,8 +186,6 @@ const rest = new REST({ version: "10" }).setToken(TOKEN);
   }
 })();
 
-let postsAlreadyDone = false;
-
 client.once("clientReady", async function() {
   console.log("🚀 Online als " + client.user.tag);
   
@@ -198,46 +195,11 @@ client.once("clientReady", async function() {
     try { await restoreTickets(guild, client); } catch (e) { console.error("restoreTickets Fehler:", e.message); }
   }
   
-  // Auto-Post Daily/Weekly
-  if (!postsAlreadyDone) {
-    postsAlreadyDone = true;
-    console.log("📋 Starte Auto-Post...");
-    
-    try {
-      await postDailyQuests(client);
-      console.log("✅ Daily Quests gepostet");
-    } catch(e) {
-      console.error("❌ Daily Quests Fehler:", e);
-    }
-
-    // Weekly Quests immer posten (postWeeklyQuests prüft selbst ob nötig)
-    try {
-      await postWeeklyQuests(client);
-      console.log("✅ Weekly Quests gepostet");
-    } catch(e) {
-      console.error("❌ Weekly Quests Fehler:", e);
-    }
-  } else {
-    console.log("⚠️ Posts bereits gemacht, überspringe...");
-  }
-  
   log(client, "SUCCESS", "Bot gestartet", "Tag: " + client.user.tag);
   
   // Reminder System starten
   startReminderSystem(client);
   
-  // Neue Daily/Weekly Quests jeden Tag um 00:00 UTC (vorher nur beim Bot-Neustart)
-  (function scheduleQuestReset() {
-    const n = new Date();
-    const next = new Date(n);
-    next.setUTCHours(24, 0, 10, 0);
-    setTimeout(async function() {
-      try { await postDailyQuests(client); } catch (e) { console.error("Daily Quests Reset Fehler:", e); }
-      try { await postWeeklyQuests(client); } catch (e) { console.error("Weekly Quests Reset Fehler:", e); }
-      scheduleQuestReset();
-    }, next - n);
-  })();
-
   // Weekly Rewards + Jackpot (ohne Channel-Nachricht)
   startLeaderboardSystem(client);
 
@@ -339,18 +301,6 @@ client.on("interactionCreate", async function(i) {
     // Giveaway Draw Button
     if (i.customId && i.customId.startsWith(BTN_PREFIX)) {
       await handleGiveawayDraw(i);
-      return;
-    }
-    
-    // Show Quest Buttons
-    if (i.customId && (i.customId === "show_daily_quests" || i.customId === "show_weekly_quests")) {
-      await handleQuestButton(i, client);
-      return;
-    }
-    
-    // Quest Claim Buttons
-    if (i.customId && (i.customId.startsWith("claim_daily_") || i.customId.startsWith("claim_weekly_"))) {
-      await handleQuestClaim(i, client);
       return;
     }
     
