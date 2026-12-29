@@ -21,7 +21,7 @@ async function betlabban(i) {
 
   const target = i.options.getUser("user");
   const reason = i.options.getString("grund") || "Kein Grund angegeben";
-  const deleteMessages = i.options.getInteger("delete_messages") || 0;
+  const deleteMessages = i.options.getInteger("tage") || 0;
 
   await i.deferReply({ flags: 64 });
 
@@ -61,7 +61,7 @@ async function betlabunban(i) {
     return i.reply({ content: "Keine Berechtigung.", flags: 64 });
   }
 
-  const userId = i.options.getString("user_id");
+  const userId = i.options.getString("userid");
   const reason = i.options.getString("grund") || "Kein Grund angegeben";
 
   await i.deferReply({ flags: 64 });
@@ -137,7 +137,7 @@ async function betlabtimeout(i) {
   }
 
   const target = i.options.getUser("user");
-  const duration = i.options.getInteger("dauer"); // in Minuten
+  const duration = i.options.getInteger("minuten");
   const reason = i.options.getString("grund") || "Kein Grund angegeben";
 
   await i.deferReply({ flags: 64 });

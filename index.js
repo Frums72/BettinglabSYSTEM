@@ -19,7 +19,8 @@ const { handleDailySpinButton } = require("./dailyspin");
 const { handleGiveawayDraw, initGiveaways, BTN_PREFIX } = require("./giveaway");
 const { startReminderSystem, handleReminderButton } = require("./reminders");
 const { startLeaderboardSystem } = require("./leaderboard");
-const { handleCommand: handleModCommand } = require("./moderation");
+const { handleModerationCommands: handleModCommand } = require("./moderation");
+const { startServerLog } = require("./serverlog");
 const { autoDailyReward } = require("./dailyrewards");
 const { handleProofCommand, sendProofInfoMessage } = require("./proof");
 
@@ -30,6 +31,8 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildModeration,   // wer hat gebannt/Rollen geändert (Audit-Log)
+    GatewayIntentBits.GuildVoiceStates,  // Sprachkanäle
     GatewayIntentBits.GuildInvites,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.GuildMessageReactions,
@@ -38,6 +41,8 @@ const client = new Client({
   // Damit auch Reaktionen auf ältere Nachrichten (vor dem Bot-Start) ankommen
   partials: [Partials.Message, Partials.Reaction, Partials.User]
 });
+
+startServerLog(client); // schreibt alles mit, was auf dem Server passiert
 
 const commands = [
   // Help & Info
@@ -321,6 +326,7 @@ client.on("messageReactionAdd", async function(reaction, user) {
     await handleReaction(reaction, user, client);
   } catch(e) {
     console.error("Reaction Fehler:", e);
+    log(client, "ERROR", "Reaktion Fehler", e && e.message ? e.message : String(e));
   }
 });
 

@@ -5,23 +5,80 @@ const { log } = require("./logger");
 const REMINDER_HOUR = 18; // 18:00 Uhr deutsche Zeit
 
 // ───────────────────────── An-/Abmelden ─────────────────────────
-// Tabelle "reminder_optout" (user_id). Wer dort steht, bekommt keine Erinnerung.
-async function setOptOut(userId, off) {
-  if (off) {
-    const { error } = await supabase.from("reminder_optout").upsert({ user_id: userId });
-    return !error;
+// Wer abgemeldet ist, steht in der Datenbank. Bevorzugt in "reminder_optout"; fehlt diese Tabelle,
+// wird die vorhandene Tabelle "ticket_counters" mitbenutzt (category = "erinnerung-aus:<User-ID>").
+// Gelesen wird immer aus beiden, damit nichts verloren geht, wenn die Tabelle später dazukommt.
+const PREFIX = "erinnerung-aus:";
+const STORES = [
+  {
+    name: "reminder_optout",
+    add: id => supabase.from("reminder_optout").upsert({ user_id: id }),
+    remove: id => supabase.from("reminder_optout").delete().eq("user_id", id),
+    list: () => supabase.from("reminder_optout").select("user_id"),
+    id: r => String(r.user_id)
+  },
+  {
+    name: "ticket_counters",
+    add: async id => {
+      await supabase.from("ticket_counters").delete().eq("category", PREFIX + id); // keine doppelten Einträge
+      return supabase.from("ticket_counters").insert({ category: PREFIX + id, next_number: 1 });
+    },
+    remove: id => supabase.from("ticket_counters").delete().eq("category", PREFIX + id),
+    list: () => supabase.from("ticket_counters").select("category").like("category", PREFIX + "%"),
+    id: r => r.category.slice(PREFIX.length)
   }
-  const { error } = await supabase.from("reminder_optout").delete().eq("user_id", userId);
-  return !error;
+];
+
+// true, wenn die Tabelle gar nicht existiert (im Unterschied zu einer Störung)
+function missing(error) {
+  return !!error && (error.code === "PGRST205" || error.code === "42P01");
+}
+
+async function setOptOut(userId, off) {
+  let ok = false;
+  for (const s of STORES) {
+    const { error } = off ? await s.add(userId) : await s.remove(userId);
+    if (!error) {
+      ok = true;
+      if (off) return true;
+    } else if (!missing(error)) {
+      console.error(`❌ Erinnerung speichern (${s.name}):`, error.message);
+      if (!off) return false; // sonst bliebe jemand trotz "an" abgemeldet
+    }
+  }
+  return ok;
 }
 
 async function getOptOutSet() {
-  const { data, error } = await supabase.from("reminder_optout").select("user_id");
-  if (error) {
-    console.error("❌ reminder_optout lesen:", error.message);
-    return null; // Tabelle fehlt/Fehler -> lieber nichts senden als jemanden zu nerven
+  const ids = new Set();
+  let ok = false;
+  for (const s of STORES) {
+    const { data, error } = await s.list();
+    if (!error) {
+      ok = true;
+      (data || []).forEach(r => ids.add(s.id(r)));
+    } else if (!missing(error)) {
+      console.error(`❌ Erinnerungen lesen (${s.name}):`, error.message);
+      return null; // Störung -> lieber nichts senden als jemanden zu nerven
+    }
   }
-  return new Set((data || []).map(r => r.user_id));
+  return ok ? ids : null;
+}
+
+// Prüft beim Start, ob An- und Abmelden wirklich funktioniert (mit einer Test-ID)
+async function selfTest() {
+  try {
+    const on = await setOptOut("0", true);
+    const list = await getOptOutSet();
+    const off = await setOptOut("0", false);
+    const after = await getOptOutSet();
+    const good = on && off && !!list && list.has("0") && !!after && !after.has("0");
+    console.log(good ? "✅ /erinnerung an/aus funktioniert" : `❌ /erinnerung an/aus funktioniert NICHT (an:${off} aus:${on})`);
+    return good;
+  } catch (e) {
+    console.error("❌ /erinnerung Selbsttest:", e.message);
+    return false;
+  }
 }
 
 const MSG_OFF = "🔕 Erinnerungen **ausgeschaltet**. Du bekommst keine DMs mehr.\nWieder einschalten: `/erinnerung modus:an`";
@@ -134,6 +191,7 @@ function startReminderSystem(client) {
     }, delay);
   }
   scheduleNext();
+  selfTest();
 }
 
-module.exports = { startReminderSystem, handleReminderCommand, handleReminderButton };
+module.exports = { startReminderSystem, selfTest, setOptOut, getOptOutSet, handleReminderCommand, handleReminderButton };
