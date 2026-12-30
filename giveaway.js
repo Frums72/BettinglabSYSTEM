@@ -2,6 +2,9 @@ const { EmbedBuilder, ButtonBuilder, ActionRowBuilder, ButtonStyle, PermissionFl
 const supabase = require("./db");
 const { log } = require("./logger");
 
+const MAX_MINUTES = 60 * 24 * 60; // 60 Tage
+const SCAN_PAGES = 10; // so viele 100er-Seiten je Channel werden nach einem Neustart durchsucht
+
 const TEAM_ROLE = "963870711678640188";
 const BTN_PREFIX = "giveaway_draw";
 
@@ -76,6 +79,9 @@ async function startGiveaway(i) {
   const channel = i.options.getChannel("channel") || i.channel;
   const prize = i.options.getString("gewinn").trim();
   const durationMinutes = i.options.getInteger("dauer") ?? 60;
+  if (durationMinutes > MAX_MINUTES) {
+    return i.reply({ content: "❌ Ein Giveaway kann höchstens 60 Tage laufen (86400 Minuten).", flags: 64 });
+  }
   const role = i.options.getRole("rolle");
   const minLevel = i.options.getInteger("mindest_level") ?? 0;
 
@@ -133,6 +139,23 @@ async function endWithText(message, text) {
   await message.edit({ embeds: [e], components: [] });
 }
 
+// Legt den User an, falls er noch keinen Eintrag hat
+async function creditCoins(client, winner, amount) {
+  try {
+    const { data: lvl, error } = await supabase.from("levels").select("*").eq("user_id", winner.id).maybeSingle();
+    if (error) throw new Error(error.message);
+    const res = lvl
+      ? await supabase.from("levels").update({ coins: (lvl.coins || 0) + amount }).eq("user_id", winner.id)
+      : await supabase.from("levels").upsert({ user_id: winner.id, xp: 0, level: 0, coins: amount, total_xp: 0, xp_boost: 0, xp_boost_until: null });
+    if (res.error) throw new Error(res.error.message);
+    return true;
+  } catch (e) {
+    console.error("❌ Giveaway-Coins Fehler:", e.message);
+    log(client, "ERROR", "Giveaway-Coins nicht gutgeschrieben", `Gewinner: ${winner.tag}\nCoins: ${amount}\nBitte von Hand gutschreiben.\nFehler: ${e.message}`, winner);
+    return false;
+  }
+}
+
 async function drawWinner(client, channelId, messageId, drawnBy = null) {
   if (drawing.has(messageId)) return false;
   drawing.add(messageId);
@@ -154,11 +177,15 @@ async function drawWinner(client, channelId, messageId, drawnBy = null) {
     // Bedingungen prüfen
     const valid = [];
     for (const u of users) {
-      const member = await message.guild.members.fetch(u.id).catch(() => null);
+      const member = await message.guild.members.fetch(u.id).catch(e => {
+        if (e.code === 10007 || e.code === 10013) return null; // nicht mehr auf dem Server
+        throw e; // Discord-Störung: später noch einmal ziehen statt Teilnehmer zu verlieren
+      });
       if (!member) continue;
       if (cfg.roleId && !member.roles.cache.has(cfg.roleId)) continue;
       if (cfg.minLevel > 0) {
-        const { data: lvl } = await supabase.from("levels").select("level").eq("user_id", u.id).maybeSingle();
+        const { data: lvl, error } = await supabase.from("levels").select("level").eq("user_id", u.id).maybeSingle();
+        if (error) throw new Error("Level nicht lesbar: " + error.message);
         if ((lvl?.level || 0) < cfg.minLevel) continue;
       }
       valid.push(u);
@@ -172,16 +199,6 @@ async function drawWinner(client, channelId, messageId, drawnBy = null) {
 
     const winner = valid[Math.floor(Math.random() * valid.length)];
 
-    // Coins gutschreiben (legt den User an, falls er noch keinen Eintrag hat)
-    if (isCoins) {
-      const { data: lvl } = await supabase.from("levels").select("*").eq("user_id", winner.id).maybeSingle();
-      if (lvl) {
-        await supabase.from("levels").update({ coins: (lvl.coins || 0) + coinAmount }).eq("user_id", winner.id);
-      } else {
-        await supabase.from("levels").upsert({ user_id: winner.id, xp: 0, level: 0, coins: coinAmount, total_xp: 0, xp_boost: 0, xp_boost_until: null });
-      }
-    }
-
     const winEmbed = new EmbedBuilder()
       .setColor(0x57F287)
       .setTitle("🎁 GIVEAWAY BEENDET")
@@ -193,12 +210,16 @@ async function drawWinner(client, channelId, messageId, drawnBy = null) {
     await message.edit({ embeds: [winEmbed], components: [] });
     tracked.delete(messageId);
 
+    // Erst beenden, dann gutschreiben: so gibt es auch nach einem Fehler nie zwei Gewinner
+    const paid = isCoins ? await creditCoins(client, winner, coinAmount) : false;
+    const claim = paid ? "Die Coins sind gutgeschrieben." : "Melde dich beim Team, um deinen Gewinn abzuholen.";
+
     // Ping im Channel, damit der Gewinner es mitbekommt
-    await message.reply({ content: `🎉 Glückwunsch ${winner}! Du hast ${prizeText} gewonnen!${isCoins ? " Die Coins sind gutgeschrieben." : " Melde dich beim Team, um deinen Gewinn abzuholen."}` }).catch(() => {});
+    await message.reply({ content: `🎉 Glückwunsch ${winner}! Du hast ${prizeText} gewonnen! ${claim}` }).catch(() => {});
 
     await winner.send({
       embeds: [new EmbedBuilder().setColor(0x57F287).setTitle("🎊 DU HAST GEWONNEN!")
-        .setDescription(`**Glückwunsch!**\n\nDu hast das Giveaway gewonnen!\n\n**Gewinn:** ${prizeText}${isCoins ? "\n\nDie Coins wurden deinem Account gutgeschrieben!" : "\n\nMelde dich beim Team um deinen Gewinn abzuholen!"}`)
+        .setDescription(`**Glückwunsch!**\n\nDu hast das Giveaway gewonnen!\n\n**Gewinn:** ${prizeText}\n\n${claim}`)
         .setTimestamp()]
     }).catch(() => console.log(`⚠️ Konnte ${winner.tag} nicht per DM erreichen`));
 
@@ -222,38 +243,59 @@ async function handleGiveawayDraw(i) {
   return i.editReply(ok ? "✅ Gewinner wurde gezogen!" : "❌ Ziehung nicht möglich (Giveaway evtl. schon beendet).");
 }
 
-// Beim Start: laufende Giveaways aus den letzten Nachrichten wiederfinden + Timer starten
+// Laufendes Giveaway aus einer Nachricht übernehmen
+async function adopt(m, client) {
+  if (m.author.id !== client.user.id || tracked.has(m.id)) return;
+  const id = findDrawButton(m);
+  if (!id) return;
+  const cfg = parseId(id);
+  tracked.set(m.id, { channelId: m.channelId, end: cfg.end });
+  // Laufende Giveaways mit dem zwischenzeitlichen Text auf den gewohnten umstellen
+  if (cfg.end > Date.now() && m.embeds[0]?.fields?.length) {
+    await m.edit(buildMessage({ ...cfg, prize: prizeFromEmbed(m).replace(/\s*Coins$/i, ""), footer: m.embeds[0].footer?.text || "BettingLab", startedAt: m.createdTimestamp }))
+      .catch(e => console.error("❌ Giveaway-Text Fehler:", e.message));
+  }
+}
+
+// Fällige Giveaways ziehen. Klappt es nicht, wird mit wachsendem Abstand (höchstens 10 Minuten) neu versucht
+async function drawDue(client) {
+  const now = Date.now();
+  await Promise.all([...tracked].filter(([, g]) => g.end <= now && (g.next || 0) <= now).map(async ([messageId, g]) => {
+    if (drawing.has(messageId)) return;
+    await drawWinner(client, g.channelId, messageId, null);
+    if (!tracked.has(messageId)) return;
+    g.tries = (g.tries || 0) + 1;
+    g.next = Date.now() + Math.min(20000 * 2 ** (g.tries - 1), 10 * 60 * 1000);
+  }));
+}
+
+// Beim Start: laufende Giveaways aus den Nachrichten wiederfinden + Timer starten
 async function initGiveaways(client) {
+  setInterval(() => drawDue(client).catch(e => console.error("❌ Giveaway-Timer Fehler:", e)), 20000);
+
+  let open = [];
   for (const guild of client.guilds.cache.values()) {
     const me = guild.members.me;
     for (const ch of guild.channels.cache.values()) {
       if (!ch.isTextBased() || ch.isThread() || !ch.messages) continue;
       if (me && !ch.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) continue;
-      try {
-        const msgs = await ch.messages.fetch({ limit: 25 });
-        for (const m of msgs.values()) {
-          if (m.author.id !== client.user.id) continue;
-          const id = findDrawButton(m);
-          if (!id) continue;
-          const cfg = parseId(id);
-          tracked.set(m.id, { channelId: ch.id, end: cfg.end });
-          // Laufende Giveaways mit dem zwischenzeitlichen Text auf den gewohnten umstellen
-          if (cfg.end > Date.now() && m.embeds[0]?.fields?.length) {
-            await m.edit(buildMessage({ ...cfg, prize: prizeFromEmbed(m).replace(/\s*Coins$/i, ""), footer: m.embeds[0].footer?.text || "BettingLab", startedAt: m.createdTimestamp }))
-              .catch(e => console.error("❌ Giveaway-Text Fehler:", e.message));
-          }
-        }
-      } catch (e) { /* Channel nicht lesbar */ }
+      open.push({ ch, before: undefined });
     }
   }
-  console.log(`🎁 ${tracked.size} laufende Giveaway(s) gefunden`);
-
-  setInterval(() => {
-    const now = Date.now();
-    for (const [messageId, g] of tracked) {
-      if (g.end <= now) drawWinner(client, g.channelId, messageId, null);
+  // Seite für Seite über alle Channels: Neues zuerst, danach weiter zurück für lange Giveaways
+  for (let page = 0; page < SCAN_PAGES && open.length; page++) {
+    const more = [];
+    for (const x of open) {
+      try {
+        const msgs = await x.ch.messages.fetch({ limit: 100, before: x.before, cache: false });
+        for (const m of msgs.values()) await adopt(m, client);
+        if (msgs.size === 100) more.push({ ch: x.ch, before: msgs.last().id });
+      } catch (e) { /* Channel nicht lesbar */ }
     }
-  }, 20000);
+    open = more;
+  }
+  const running = [...tracked.values()].filter(g => g.end > Date.now()).length;
+  console.log(`🎁 ${running} laufende Giveaway(s) gefunden`);
 }
 
 module.exports = { buildMessage, prizeFromEmbed, startGiveaway, handleGiveawayDraw, initGiveaways, BTN_PREFIX };

@@ -141,7 +141,7 @@ const commands = [
     .setName("giveaway")
     .setDescription("Starte ein Giveaway!")
     .addStringOption(o => o.setName("gewinn").setDescription("Was gibt es zu gewinnen? (z.B. '500' oder '500 Coins' für Coins, sonst Text)").setRequired(true))
-    .addIntegerOption(o => o.setName("dauer").setDescription("Dauer in Minuten (Standard: 60)").setMinValue(1))
+    .addIntegerOption(o => o.setName("dauer").setDescription("Dauer in Minuten (Standard: 60, 1440 = 1 Tag)").setMinValue(1).setMaxValue(86400))
     .addRoleOption(o => o.setName("rolle").setDescription("Nur User mit dieser Rolle dürfen teilnehmen"))
     .addIntegerOption(o => o.setName("mindest_level").setDescription("Mindest-Level zum Teilnehmen").setMinValue(1))
     .addChannelOption(o => o.setName("channel").setDescription("Anderer Channel? (Standard: der aktuelle)")),
