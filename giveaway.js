@@ -8,6 +8,7 @@ const BTN_PREFIX = "giveaway_draw";
 // Laufende Giveaways (messageId -> { channelId, end }). Wird beim Start aus den Nachrichten neu aufgebaut.
 const tracked = new Map();
 const drawing = new Set();
+const recent = new Map(); // gerade gestartete Giveaways (gegen doppeltes Abschicken)
 
 function formatDuration(minutes) {
   const days = Math.floor(minutes / 60 / 24);
@@ -41,8 +42,30 @@ function parsePrize(prizeRaw) {
   return m ? { isCoins: true, coinAmount: parseInt(m[1]) } : { isCoins: false, coinAmount: 0 };
 }
 function prizeFromEmbed(message) {
-  const f = message.embeds?.[0]?.fields?.find(x => x.name.includes("Gewinn"));
-  return f ? f.value.replace(/\*\*/g, "").replace(/\s*🪙/g, "").trim() : "?";
+  const e = message.embeds?.[0];
+  const f = e?.fields?.find(x => x.name.includes("Gewinn"));
+  const text = f ? f.value : /\*\*Gewinn:\*\* (.+)/.exec(e?.description || "")?.[1];
+  return text ? text.replace(/\*\*/g, "").replace(/\s*🪙/g, "").trim() : "?";
+}
+function prizeLabel(prizeRaw) {
+  const { isCoins, coinAmount } = parsePrize(prizeRaw);
+  return isCoins ? `**${coinAmount} Coins** 🪙` : `**${prizeRaw}**`;
+}
+
+// So sieht jedes laufende Giveaway aus
+function buildMessage({ prize, end, roleId, minLevel, creatorId, footer, startedAt }) {
+  const endSec = Math.floor(end / 1000);
+  let desc = `# 🎉 GIVEAWAY!\n\n**Gewinn:** ${prizeLabel(prize)}\n\n`;
+  desc += `**Wie teilnehmen?**\nReagiere mit ✅ auf diese Nachricht!\n\n`;
+  const conditions = [];
+  if (roleId) conditions.push(`🎭 Rolle: <@&${roleId}>`);
+  if (minLevel > 0) conditions.push(`📊 Mindestens Level **${minLevel}**`);
+  if (conditions.length) desc += `**Bedingungen:**\n${conditions.join("\n")}\n\n`;
+  desc += `⏰ **Endet:** <t:${endSec}:R>\n📅 **Endet am:** <t:${endSec}:F>`;
+
+  const embed = new EmbedBuilder().setColor(0xE74C3C).setTitle("🎁 GIVEAWAY").setDescription(desc).setFooter({ text: footer }).setTimestamp(startedAt);
+  const btn = new ButtonBuilder().setCustomId(buildId(end, roleId, minLevel, creatorId)).setLabel("🎊 JETZT ZIEHEN (Team)").setStyle(ButtonStyle.Success);
+  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(btn)] };
 }
 
 async function startGiveaway(i) {
@@ -63,42 +86,32 @@ async function startGiveaway(i) {
     return i.reply({ content: "❌ Die Dauer muss mindestens 1 Minute betragen!", flags: 64 });
   }
 
-  const { isCoins, coinAmount } = parsePrize(prize);
-  const prizeText = isCoins ? `**${coinAmount} Coins** 🪙` : `**${prize}**`;
+  // Doppelt abgeschickt? Dann nicht noch einmal posten
+  const key = [i.user.id, channel.id, prize.toLowerCase()].join("|");
+  if (Date.now() - (recent.get(key) || 0) < 2 * 60 * 1000) {
+    return i.reply({ content: "ℹ️ Dieses Giveaway hast du gerade schon gestartet. Für ein zweites gleiches warte bitte 2 Minuten.", flags: 64 });
+  }
+  recent.set(key, Date.now());
+
+  let msg;
   const end = Date.now() + durationMinutes * 60 * 1000;
-  const endSec = Math.floor(end / 1000);
-
-  const conditions = [];
-  if (role) conditions.push(`🎭 Rolle: ${role}`);
-  if (minLevel > 0) conditions.push(`📊 Mindestens Level **${minLevel}**`);
-
-  let desc = `**Teilnehmen:** Reagiere mit ✅ auf diese Nachricht!\n`;
-  if (conditions.length) desc += `\n**Bedingungen:**\n${conditions.join("\n")}\nReaktionen ohne Erfüllung der Bedingungen zählen nicht.\n`;
-  desc += `\nℹ️ *Der graue Button unten ist nur für das Team – du musst ihn nicht klicken.*`;
-
-  const embed = new EmbedBuilder()
-    .setColor(0xE74C3C)
-    .setTitle("🎁 GIVEAWAY")
-    .setDescription(desc)
-    .addFields(
-      { name: "🎁 Gewinn", value: prizeText, inline: true },
-      { name: "⏰ Endet", value: `<t:${endSec}:R>\n<t:${endSec}:F>`, inline: true }
-    )
-    .setFooter({ text: `Gestartet von ${i.user.username}` })
-    .setTimestamp();
-
-  const btn = new ButtonBuilder()
-    .setCustomId(buildId(end, role?.id, minLevel, i.user.id))
-    .setLabel("🔒 Nur Team: Sofort ziehen")
-    .setStyle(ButtonStyle.Secondary);
-
-  const msg = await channel.send({ embeds: [embed], components: [new ActionRowBuilder().addComponents(btn)] });
-  await msg.react("✅");
+  try {
+    // Discord wartet nur 3 Sekunden auf eine Antwort -> zuerst Bescheid geben, dann posten
+    await i.deferReply({ flags: 64 });
+    msg = await channel.send(buildMessage({ prize, end, roleId: role?.id, minLevel, creatorId: i.user.id, footer: `Gestartet von ${i.user.username}`, startedAt: Date.now() }));
+  } catch (e) {
+    recent.delete(key);
+    console.error("❌ Giveaway-Start Fehler:", e);
+    if (i.deferred) await i.editReply("❌ Das Giveaway konnte nicht gepostet werden. Darf der Bot in diesem Channel schreiben?").catch(() => {});
+    return;
+  }
 
   tracked.set(msg.id, { channelId: channel.id, end });
+  await msg.react("✅").catch(e => console.error("❌ Giveaway-Reaktion Fehler:", e.message));
 
-  log(i.client, "SUCCESS", "Giveaway", `Channel: ${channel.name}\nGewinn: ${prize}\nDauer: ${formatDuration(durationMinutes)}${conditions.length ? `\nBedingungen: ${[role ? "Rolle " + role.name : null, minLevel > 0 ? "Level " + minLevel : null].filter(Boolean).join(", ")}` : ""}\nVon: ${i.user.tag}`, i.user);
-  return i.reply({ content: `✅ Giveaway in ${channel} gestartet! Endet in ${formatDuration(durationMinutes)}`, flags: 64 });
+  const conditions = role || minLevel > 0;
+  log(i.client, "SUCCESS", "Giveaway", `Channel: ${channel.name}\nGewinn: ${prize}\nDauer: ${formatDuration(durationMinutes)}${conditions ? `\nBedingungen: ${[role ? "Rolle " + role.name : null, minLevel > 0 ? "Level " + minLevel : null].filter(Boolean).join(", ")}` : ""}\nVon: ${i.user.tag}`, i.user);
+  return i.editReply(`✅ Giveaway in ${channel} gestartet! Endet in ${formatDuration(durationMinutes)}`).catch(() => {});
 }
 
 // Alle Reaktions-User holen (Discord liefert max. 100 pro Anfrage)
@@ -192,7 +205,8 @@ async function drawWinner(client, channelId, messageId, drawnBy = null) {
     console.log(`✅ Giveaway-Gewinner: ${winner.tag}`);
     return true;
   } catch (e) {
-    console.error("❌ Giveaway-Ziehung Fehler:", e);
+    if (e.code === 10008 || e.code === 10003) tracked.delete(messageId); // Nachricht oder Channel gelöscht
+    else console.error("❌ Giveaway-Ziehung Fehler:", e);
     return false;
   } finally {
     drawing.delete(messageId);
@@ -220,7 +234,14 @@ async function initGiveaways(client) {
         for (const m of msgs.values()) {
           if (m.author.id !== client.user.id) continue;
           const id = findDrawButton(m);
-          if (id) tracked.set(m.id, { channelId: ch.id, end: parseId(id).end });
+          if (!id) continue;
+          const cfg = parseId(id);
+          tracked.set(m.id, { channelId: ch.id, end: cfg.end });
+          // Laufende Giveaways mit dem zwischenzeitlichen Text auf den gewohnten umstellen
+          if (cfg.end > Date.now() && m.embeds[0]?.fields?.length) {
+            await m.edit(buildMessage({ ...cfg, prize: prizeFromEmbed(m).replace(/\s*Coins$/i, ""), footer: m.embeds[0].footer?.text || "BettingLab", startedAt: m.createdTimestamp }))
+              .catch(e => console.error("❌ Giveaway-Text Fehler:", e.message));
+          }
         }
       } catch (e) { /* Channel nicht lesbar */ }
     }
@@ -235,4 +256,4 @@ async function initGiveaways(client) {
   }, 20000);
 }
 
-module.exports = { startGiveaway, handleGiveawayDraw, initGiveaways, BTN_PREFIX };
+module.exports = { buildMessage, prizeFromEmbed, startGiveaway, handleGiveawayDraw, initGiveaways, BTN_PREFIX };
