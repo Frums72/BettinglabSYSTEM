@@ -1,13 +1,16 @@
+process.env.TZ = "Europe/Berlin"; // alle Uhrzeiten in deutscher Zeit
+
 const {
   Client,
   GatewayIntentBits,
   Partials,
   SlashCommandBuilder,
   REST,
-  Routes
+  Routes,
+  InteractionContextType
 } = require("discord.js");
 
-const { cacheInvites, handleJoin, handleLeave, handleCommand: handleInviteCommand } = require("./invites");
+const { cacheInvites, handleInviteCreate, selfTest: inviteSelfTest, handleJoin, handleLeave, handleCommand: handleInviteCommand } = require("./invites");
 const { handleInteraction: handleTicketInteraction, restoreTickets } = require("./tickets");
 const { log } = require("./logger");
 const { sendWelcome } = require("./welcome");
@@ -65,7 +68,7 @@ const commands = [
     .addUserOption(o => o.setName("user").setDescription("User").setRequired(true))
     .addStringOption(o => o.setName("type").setDescription("Typ").setRequired(true)
       .addChoices({ name: "Normal", value: "normal" }, { name: "Betlab", value: "betlab" }))
-    .addIntegerOption(o => o.setName("amount").setDescription("Anzahl").setRequired(true)),
+    .addIntegerOption(o => o.setName("amount").setDescription("Anzahl").setRequired(true).setMinValue(0)),
   new SlashCommandBuilder()
     .setName("betlabinviteclear")
     .setDescription("Invites zurücksetzen")
@@ -74,7 +77,7 @@ const commands = [
     .setName("betlabsendbetlab")
     .setDescription("Betlab-Invites vergeben")
     .addUserOption(o => o.setName("user").setDescription("User").setRequired(true))
-    .addIntegerOption(o => o.setName("amount").setDescription("Anzahl").setRequired(true)),
+    .addIntegerOption(o => o.setName("amount").setDescription("Anzahl (minus zum Abziehen)").setRequired(true)),
   
   // Moderation
   new SlashCommandBuilder()
@@ -89,6 +92,16 @@ const commands = [
     .addUserOption(o => o.setName("user").setDescription("User").setRequired(true))
     .addIntegerOption(o => o.setName("minuten").setDescription("Dauer in Minuten").setRequired(true).setMinValue(1).setMaxValue(40320))
     .addStringOption(o => o.setName("grund").setDescription("Grund")),
+  new SlashCommandBuilder()
+    .setName("betlabuntimeout")
+    .setDescription("Timeout aufheben")
+    .addUserOption(o => o.setName("user").setDescription("User").setRequired(true))
+    .addStringOption(o => o.setName("grund").setDescription("Grund")),
+  new SlashCommandBuilder()
+    .setName("betlabwarn")
+    .setDescription("User verwarnen (per DM)")
+    .addUserOption(o => o.setName("user").setDescription("User").setRequired(true))
+    .addStringOption(o => o.setName("grund").setDescription("Grund").setRequired(true)),
   new SlashCommandBuilder()
     .setName("betlabkick")
     .setDescription("User kicken")
@@ -156,12 +169,12 @@ const commands = [
     .setName("betlabeditcoins")
     .setDescription("Coins manuell setzen (Team Only)")
     .addUserOption(o => o.setName("user").setDescription("User").setRequired(true))
-    .addIntegerOption(o => o.setName("anzahl").setDescription("Anzahl").setRequired(true)),
+    .addIntegerOption(o => o.setName("anzahl").setDescription("Anzahl").setRequired(true).setMinValue(0)),
   new SlashCommandBuilder()
     .setName("betlabeditxp")
     .setDescription("XP manuell setzen (Team Only)")
     .addUserOption(o => o.setName("user").setDescription("User").setRequired(true))
-    .addIntegerOption(o => o.setName("xp").setDescription("Total XP Anzahl").setRequired(true)),
+    .addIntegerOption(o => o.setName("xp").setDescription("Total XP Anzahl").setRequired(true).setMinValue(0)),
   new SlashCommandBuilder()
     .setName("betlabstats")
     .setDescription("Deine komplette Statistik!"),
@@ -177,9 +190,14 @@ const commands = [
   new SlashCommandBuilder()
     .setName("betlabproof")
     .setDescription("Poste einen Proof deiner Gewinne!")
-    .addStringOption(o => o.setName("text").setDescription("Dein Proof Text").setRequired(true))
+    .addStringOption(o => o.setName("text").setDescription("Dein Proof Text").setRequired(true).setMaxLength(1500))
+    .addAttachmentOption(o => o.setName("bild").setDescription("Screenshot (optional)"))
   
-].map(c => c.toJSON());
+].map(c => {
+  // Nur /help und /erinnerung gehen auch per DM, alles andere braucht den Server
+  if (!["help", "erinnerung"].includes(c.name)) c.setContexts(InteractionContextType.Guild);
+  return c.toJSON();
+});
 
 const rest = new REST({ version: "10" }).setToken(TOKEN);
 (async function() {
@@ -201,6 +219,8 @@ client.once("clientReady", async function() {
     try { await restoreTickets(guild, client); } catch (e) { console.error("restoreTickets Fehler:", e.message); }
   }
   
+  inviteSelfTest();
+  
   log(client, "SUCCESS", "Bot gestartet", "Tag: " + client.user.tag);
   
   // Reminder System starten
@@ -216,38 +236,63 @@ client.once("clientReady", async function() {
   sendProofInfoMessage(client);
 });
 
+// Jeder Schritt läuft für sich: ein Fehler (z.B. bei der Begrüßung) hält die anderen nicht auf
+async function step(name, fn) {
+  try { return await fn(); } catch (e) {
+    console.error("❌ " + name + " Fehler:", e);
+    log(client, "ERROR", name + " Fehler", e && e.message ? e.message : String(e));
+  }
+}
+
 client.on("guildCreate", async function(guild) {
-  await cacheInvites(guild);
-  await updateStats(guild, client);
+  await step("Einladungen", () => cacheInvites(guild));
+  await step("Stats", () => updateStats(guild, client));
   log(client, "INFO", "Neuer Server beigetreten", "Guild: " + guild.name + " (" + guild.id + ")");
 });
 
-client.on("guildMemberAdd", async function(member) {
-  await sendWelcome(member, client);
-  await handleJoin(member, client);
-  await updateStats(member.guild, client);
+client.on("inviteCreate", handleInviteCreate);
+
+client.on("guildMemberAdd", function(member) {
+  step("Invite-Zählung", () => handleJoin(member, client)); // sofort, damit der richtige Link erkannt wird
+  step("Willkommen", () => sendWelcome(member, client));
+  step("Stats", () => updateStats(member.guild, client));
 });
 
-client.on("guildMemberRemove", async function(member) {
-  await handleLeave(member, client);
-  await updateStats(member.guild, client);
+client.on("guildMemberRemove", function(member) {
+  step("Invite-Abzug", () => handleLeave(member, client));
+  step("Stats", () => updateStats(member.guild, client));
 });
 
-client.on("guildMemberUpdate", async function(oldMember, newMember) {
-  await updateStats(newMember.guild, client);
+client.on("guildMemberUpdate", function(oldMember, newMember) {
+  step("Stats", () => updateStats(newMember.guild, client));
 });
 
 // Nachrichten: Automod + Level System
 client.on("messageCreate", async function(message) {
-  try {
-    await handleAutomod(message, client);
-    await autoDailyReward(message); // vor dem Level-System, damit sich die Coin-Updates nicht überschreiben
-    await handleLevelMessage(message, client);
-  } catch(e) {
-    console.error("Message Handler Fehler:", e);
-    log(client, "ERROR", "Message Handler Fehler", e && e.message ? e.message : String(e));
-  }
+  if (await step("Automod", () => handleAutomod(message, client))) return; // gelöscht: keine XP
+  await step("Daily Reward", () => autoDailyReward(message));
+  await step("XP", () => handleLevelMessage(message, client));
 });
+
+// Links nachträglich hineinbearbeiten geht auch nicht
+client.on("messageUpdate", function(oldMessage, message) {
+  if (message.partial || oldMessage.content === message.content) return;
+  if (Date.now() - message.createdTimestamp > 24 * 3600000) return; // alte Nachrichten in Ruhe lassen
+  step("Automod", () => handleAutomod(message, client, true));
+});
+
+// Discord wartet nur 3 Sekunden. Darum bekommt jeder Befehl sofort ein "denkt nach...",
+// und i.reply() füllt danach diese Antwort. So geht nichts mehr doppelt oder ins Leere.
+async function answerFirst(i, isPublic) {
+  await i.deferReply(isPublic ? {} : { flags: 64 });
+  i.deferReply = async function() {};
+  i.reply = function(opts) {
+    if (typeof opts === "string") return i.editReply(opts);
+    const o = Object.assign({}, opts);
+    delete o.flags;
+    return i.editReply(o);
+  };
+}
 
 client.on("interactionCreate", async function(i) {
   try {
@@ -259,10 +304,12 @@ client.on("interactionCreate", async function(i) {
 
     if (i.isChatInputCommand()) {
       // Embed Builder
-      if (i.commandName === "betlabsend") return startEmbedBuilder(i);
+      if (i.commandName === "betlabsend") return await startEmbedBuilder(i);
+      
+      await answerFirst(i, i.commandName === "betlabspin");
       
       // Proof Command
-      if (i.commandName === "betlabproof") return handleProofCommand(i);
+      if (i.commandName === "betlabproof") return await handleProofCommand(i);
       
       // Invite Commands
       const inviteHandled = await handleInviteCommand(i, client);
@@ -275,6 +322,7 @@ client.on("interactionCreate", async function(i) {
       // Moderation Commands
       const modHandled = await handleModCommand(i);
       if (modHandled) return;
+      return i.reply("❌ Diesen Befehl gibt es nicht mehr.");
     }
     
     // Embed Builder Interactions
@@ -300,7 +348,7 @@ client.on("interactionCreate", async function(i) {
     }
     
     // Daily Spin Button
-    if (i.customId === "daily_spin") {
+    if (i.customId && i.customId.split(":")[0] === "daily_spin") {
       await handleDailySpinButton(i);
       return;
     }
@@ -315,7 +363,14 @@ client.on("interactionCreate", async function(i) {
     await handleTicketInteraction(i, client);
   } catch (e) {
     console.error("Interaction Fehler:", e);
-    log(client, "ERROR", "Interaction Fehler", e && e.message ? e.message : String(e));
+    log(client, "ERROR", "Interaction Fehler", (i.commandName ? "/" + i.commandName : i.customId || "?") + "\n" + (e && e.message ? e.message : String(e)), i.user);
+    // Der User soll nicht ohne Antwort dastehen
+    const text = { content: "❌ Da ist etwas schiefgelaufen. Bitte versuch es gleich nochmal.", embeds: [], components: [] };
+    if (i.isRepliable && i.isRepliable()) {
+      if (i.isChatInputCommand() && i.deferred) await i.editReply(text).catch(() => {});
+      else if (i.deferred || i.replied) await i.followUp({ content: text.content, flags: 64 }).catch(() => {});
+      else await i.reply({ content: text.content, flags: 64 }).catch(() => {});
+    }
   }
 });
 

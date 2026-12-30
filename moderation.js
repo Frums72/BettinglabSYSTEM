@@ -220,6 +220,7 @@ async function betlabwarn(i) {
   await i.deferReply({ flags: 64 });
 
   // DM an User senden
+  let dm = true;
   try {
     await target.send({
       embeds: [
@@ -234,7 +235,7 @@ async function betlabwarn(i) {
       ]
     });
   } catch(e) {
-    console.log("Konnte Warnung nicht per DM senden:", e.message);
+    dm = false;
   }
 
   log(i.client, "MOD", "User verwarnt",
@@ -244,19 +245,19 @@ async function betlabwarn(i) {
     i.user
   );
 
-  return i.editReply("✅ **" + target.tag + "** wurde verwarnt.\nGrund: " + reason);
+  return i.editReply("✅ **" + target.tag + "** wurde verwarnt.\nGrund: " + reason + (dm ? "" : "\n⚠️ Die Person hat DMs aus und hat die Verwarnung nicht bekommen."));
 }
 
 // ─── Command Router ───────────────────────────────────────────────────────────
 
 async function handleModerationCommands(i) {
   const name = i.commandName;
-  if (name === "betlabban")       { betlabban(i);       return true; }
-  if (name === "betlabunban")     { betlabunban(i);     return true; }
-  if (name === "betlabkick")      { betlabkick(i);      return true; }
-  if (name === "betlabtimeout")   { betlabtimeout(i);   return true; }
-  if (name === "betlabuntimeout") { betlabuntimeout(i); return true; }
-  if (name === "betlabwarn")      { betlabwarn(i);      return true; }
+  if (name === "betlabban")       { await betlabban(i); return true; }
+  if (name === "betlabunban")     { await betlabunban(i); return true; }
+  if (name === "betlabkick")      { await betlabkick(i); return true; }
+  if (name === "betlabtimeout")   { await betlabtimeout(i); return true; }
+  if (name === "betlabuntimeout") { await betlabuntimeout(i); return true; }
+  if (name === "betlabwarn")      { await betlabwarn(i); return true; }
   return false;
 }
 

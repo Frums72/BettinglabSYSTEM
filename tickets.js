@@ -115,7 +115,15 @@ async function restoreTickets(guild, client) {
           return m.author.id === client.user.id && m.components.length > 0 &&
             m.components.some(function(r) { return r.components.some(function(c) { return c.customId === "claim_ticket"; }); });
         });
-        if (botMsg) item.data.messageId = botMsg.id;
+        if (botMsg) {
+          item.data.messageId = botMsg.id;
+          // Bearbeiter und Priorität stehen in der Nachricht
+          const text = (botMsg.embeds[0] && botMsg.embeds[0].description) || "";
+          const claimed = text.match(/Bearbeiter: <@(\d+)>/);
+          const prio = text.match(/Priorität: (Low|Medium|High)/);
+          if (claimed) item.data.claimedBy = claimed[1];
+          if (prio) item.data.priority = prio[1];
+        }
       } catch (e) { /* Channel nicht lesbar */ }
     }
 
@@ -172,6 +180,7 @@ function buildTicketEmbed(d) {
       "<@" + d.creator + ">, Willkommen im Support!\n\n" +
       "👤 Bearbeiter: " + (d.claimedBy ? "<@" + d.claimedBy + ">" : "noch niemand") + "\n" +
       "📁 Kategorie: " + d.category + "\n" +
+      (d.priority !== "keine" ? "⚡ Priorität: " + d.priority + "\n" : "") +
       "🕞 Zeitpunkt: " + created + "\n\n" +
       "💬 Bitte beschreibe dein Anliegen so genau wie möglich. Jemand aus unserem Support Team wird dir schnellstmöglich weiterhelfen!"
     )
@@ -270,10 +279,10 @@ async function handleInteraction(i, client) {
     return i.editReply({ content: "Dein Ticket wurde erstellt: " + channel.toString() });
   }
 
-  if (!i.isButton()) return;
+  if (!i.isButton() || !["claim_ticket", "priority_ticket", "close_ticket"].includes(i.customId)) return;
 
   const d = tickets.get(i.channel && i.channel.id);
-  if (!d) return;
+  if (!d) return i.reply({ content: "❌ Dieses Ticket kenne ich nicht mehr. Bitte lösch den Channel von Hand.", flags: 64 });
 
   // CLAIM - nur Team
   if (i.customId === "claim_ticket") {
@@ -284,10 +293,11 @@ async function handleInteraction(i, client) {
       );
       return i.reply({ content: "Nur das Support-Team kann Tickets claimen.", flags: 64 });
     }
+    await i.deferReply();
     d.claimedBy = i.user.id;
     await updateTicket(i.channel, d);
     log(client, "TICKET", "Ticket geclaimed", "Channel: " + i.channel.name, i.user);
-    return i.reply({ content: "🙋 Ticket übernommen von <@" + i.user.id + ">" });
+    return i.editReply({ content: "🙋 Ticket übernommen von <@" + i.user.id + ">" });
   }
 
   // PRIORITY - nur Team
@@ -299,11 +309,12 @@ async function handleInteraction(i, client) {
       );
       return i.reply({ content: "Nur das Support-Team kann die Priority ändern.", flags: 64 });
     }
+    await i.deferReply({ flags: 64 });
     const idx = PRIORITY_LEVELS.indexOf(d.priority);
     d.priority = PRIORITY_LEVELS[(idx + 1) % PRIORITY_LEVELS.length];
     await updateTicket(i.channel, d);
     log(client, "TICKET", "Priority geändert", "Priority: " + d.priority, i.user);
-    return i.reply({ content: "Priority: " + d.priority, flags: 64 });
+    return i.editReply({ content: "⚡ Priorität: " + d.priority });
   }
 
   // CLOSE - nur Team
@@ -317,11 +328,22 @@ async function handleInteraction(i, client) {
     }
 
     await i.deferUpdate();
+    if (d.closing) return; // Doppelklick
+    d.closing = true;
 
     const closedAt = new Date().toLocaleString("de-DE");
     const closedBy = i.user.username;
 
-    const fetched = await i.channel.messages.fetch({ limit: 100 }).catch(function() { return null; });
+    // Ganzer Verlauf (bis 2000 Nachrichten), neueste zuerst
+    const fetched = [];
+    try {
+      while (fetched.length < 2000) {
+        const last = fetched[fetched.length - 1];
+        const page = await i.channel.messages.fetch({ limit: 100, before: last && last.id });
+        fetched.push(...page.values());
+        if (page.size < 100) break;
+      }
+    } catch (e) { console.error("Ticket-Verlauf Fehler:", e.message); }
 
     var transcriptText = "Ticket Transcript - " + i.channel.name + "\n";
     transcriptText += "Kategorie: " + d.category + " | Priority: " + d.priority + "\n";
@@ -329,10 +351,10 @@ async function handleInteraction(i, client) {
     transcriptText += "Geschlossen: " + closedAt + " von: " + closedBy + "\n";
     transcriptText += "----------------------------------------\n\n";
 
-    if (fetched) {
+    if (fetched.length) {
       transcriptText += fetched
         .map(function(m) {
-          return "[" + new Date(m.createdTimestamp).toLocaleString("de-DE") + "] " + m.author.tag + ": " + m.content;
+          return "[" + new Date(m.createdTimestamp).toLocaleString("de-DE") + "] " + m.author.tag + ": " + m.content + m.attachments.map(function(a) { return " [Datei: " + a.name + "]"; }).join("");
         })
         .reverse()
         .join("\n");
@@ -411,9 +433,11 @@ async function handleInteraction(i, client) {
     userTickets.delete(d.creator);
     tickets.delete(i.channel.id);
 
-    await i.channel.send("Ticket wird geschlossen...");
+    await i.channel.send("Ticket wird geschlossen...").catch(function() {});
     setTimeout(function() {
-      i.channel.delete().catch(function() {});
+      i.channel.delete().catch(function(e) {
+        log(client, "ERROR", "Ticket-Channel konnte nicht gelöscht werden", "Channel: " + i.channel.name + "\nFehler: " + e.message);
+      });
     }, 3000);
   }
 }

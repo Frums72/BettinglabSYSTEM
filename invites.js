@@ -1,136 +1,140 @@
 const { EmbedBuilder } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
-
-// Invite-Code Cache (guild.id -> Map<code, uses>)
-const cache = new Map();
+const { withLock, must, fetchAll } = require("./store");
 
 const TEAM_ROLE_ID = "963870711678640188";
 const COLOR        = 0xE67E22;
 const IMAGE        = "https://s1.directupload.eu/images/260424/twd9ydz3.jpg";
 
-// ─── DB Helpers ──────────────────────────────────────────────────────────────
+// guild.id -> Map<code, { uses, inviter }>
+const cache = new Map();
+// Nutzungen, die noch keinem Beitritt zugeordnet sind (zwei Leute kommen gleichzeitig)
+const surplus = new Map();
+const SURPLUS_MS = 20000;
+
+// ─── Datenbank ───────────────────────────────────────────────────────────────
 
 async function getUser(userId) {
-  const { data } = await supabase
-    .from("invites")
-    .select("*")
-    .eq("user_id", userId)
-    .single();
-  return data || { user_id: userId, normal: 0, betlab: 0 };
+  const row = must(await supabase.from("invites").select("*").eq("user_id", userId).maybeSingle(), "invites") || {};
+  return { user_id: userId, normal: row.normal || 0, betlab: row.betlab || 0 };
 }
 
-async function saveUser(userId, normal, betlab) {
-  await supabase.from("invites").upsert(
-    { user_id: userId, normal, betlab },
-    { onConflict: "user_id" }
-  );
-}
-
-async function getAllUsers() {
-  const { data } = await supabase.from("invites").select("*");
-  return data || [];
-}
-
-// ─── Atomare Increment/Decrement Funktionen (kein Race Condition) ─────────────
-
-async function incrementNormal(userId) {
-  await supabase.rpc("increment_normal_invites", { uid: userId });
-}
-
-async function decrementNormal(userId) {
-  await supabase.rpc("decrement_normal_invites", { uid: userId });
-}
-
-// ─── DB-persisted JoinTracker (survives bot restarts) ────────────────────────
-
-async function saveJoinTrack(memberId, inviterId, code) {
-  await supabase.from("join_tracker").upsert({
-    member_id:  memberId,
-    inviter_id: inviterId,
-    code:       code,
-    joined_at:  new Date().toISOString()
+// Ändert den Stand eines Users. fn bekommt den aktuellen Stand und gibt den neuen zurück.
+function changeInvites(userId, fn) {
+  return withLock("invites:" + userId, async function() {
+    const before = await getUser(userId);
+    const next = fn(before);
+    const after = { user_id: userId, normal: Math.max(0, next.normal), betlab: Math.max(0, next.betlab) };
+    must(await supabase.from("invites").upsert(after, { onConflict: "user_id" }), "invites speichern");
+    return { before, after };
   });
 }
 
+function points(u) { return (u.normal || 0) + (u.betlab || 0) * 2; }
+
+async function getRanking() {
+  return (await fetchAll("invites", "*", "user_id")).sort(function(a, b) { return points(b) - points(a); });
+}
+
 async function getJoinTrack(memberId) {
-  const { data } = await supabase
-    .from("join_tracker")
-    .select("*")
-    .eq("member_id", memberId)
-    .single();
-  return data || null;
+  const rows = must(await supabase.from("join_tracker").select("*").eq("member_id", memberId).limit(1), "join_tracker");
+  return (rows && rows[0]) || null;
 }
 
 async function deleteJoinTrack(memberId) {
-  await supabase.from("join_tracker").delete().eq("member_id", memberId);
+  must(await supabase.from("join_tracker").delete().eq("member_id", memberId), "join_tracker löschen");
+}
+
+async function saveJoinTrack(memberId, inviterId, code) {
+  await deleteJoinTrack(memberId);
+  must(await supabase.from("join_tracker").insert({
+    member_id: memberId, inviter_id: inviterId, code: code, joined_at: new Date().toISOString()
+  }), "join_tracker speichern");
 }
 
 // ─── Invite Cache ─────────────────────────────────────────────────────────────
 
+function toMap(invites) {
+  return new Map(invites.map(function(i) { return [i.code, { uses: i.uses || 0, inviter: i.inviter, maxUses: i.maxUses || 0 }]; }));
+}
+
 async function cacheInvites(guild) {
-  const invites = await guild.invites.fetch().catch(function() { return null; });
-  if (!invites) {
-    return;
+  try {
+    const invites = await guild.invites.fetch();
+    cache.set(guild.id, toMap(invites));
+    console.log("📨 " + invites.size + " Einladungen geladen (" + guild.name + ")");
+  } catch (e) {
+    console.error("❌ Einladungen nicht lesbar:", e.message);
+    log(guild.client, "ERROR", "Einladungen nicht lesbar", "Ich kann keine Invites zählen. Bitte gib der Bot-Rolle das Recht **Server verwalten**.\nFehler: " + e.message);
   }
-  cache.set(guild.id, new Map(invites.map(function(i) { return [i.code, i.uses]; })));
+}
+
+function handleInviteCreate(inv) {
+  const map = inv.guild && cache.get(inv.guild.id);
+  if (map && !map.has(inv.code)) map.set(inv.code, { uses: inv.uses || 0, inviter: inv.inviter, maxUses: inv.maxUses || 0 });
+}
+
+// Welcher Invite wurde benutzt? Muss pro Server nacheinander laufen.
+async function findUsedInvite(guild) {
+  const old = cache.get(guild.id);
+  const invites = await guild.invites.fetch();
+  const now = toMap(invites);
+  cache.set(guild.id, now);
+  if (!old) return null;
+
+  const open = (surplus.get(guild.id) || []).filter(function(x) { return Date.now() - x.at < SURPLUS_MS; });
+  now.forEach(function(inv, code) {
+    const before = old.get(code);
+    const inviter = inv.inviter || (before && before.inviter);
+    for (let n = before ? before.uses : 0; n < inv.uses; n++) open.push({ code, inviter, at: Date.now() });
+  });
+  // Links mit begrenzter Nutzung verschwinden, sobald die letzte verbraucht ist
+  old.forEach(function(inv, code) {
+    if (!now.has(code) && inv.maxUses > 0 && inv.uses === inv.maxUses - 1) open.push({ code, inviter: inv.inviter, at: Date.now() });
+  });
+  const used = open.shift() || null;
+  surplus.set(guild.id, open);
+  return used;
 }
 
 // ─── Join ─────────────────────────────────────────────────────────────────────
 
 async function handleJoin(member, client) {
-  const guild = member.guild;
+  if (member.user.bot) return; // Bots kommen ohne Einladungslink
+  const who = "User: " + member.user.tag + " (" + member.id + ")\n";
 
-  const oldInvites = cache.get(guild.id);
-  const newInvites = await guild.invites.fetch().catch(function() { return null; });
-
-  if (!newInvites || !oldInvites) {
-    if (newInvites) {
-      cache.set(guild.id, new Map(newInvites.map(function(i) { return [i.code, i.uses]; })));
-    }
-    
-    log(client, "WARN", "Join ohne Invite-Cache",
-      "User: " + member.user.tag + " (" + member.id + ")\n" +
-      "Cache vorhanden: " + !!oldInvites + " | Invites abrufbar: " + !!newInvites
-    );
-    return;
+  let used;
+  try {
+    used = await withLock("guild:" + member.guild.id, function() { return findUsedInvite(member.guild); });
+  } catch (e) {
+    return log(client, "ERROR", "Einladung nicht lesbar", who + "Fehlt mir das Recht **Server verwalten**?\nFehler: " + e.message);
   }
-
-  // Vergleich: Welcher Invite wurde benutzt?
-  let used = null;
-  newInvites.forEach(function(inv) {
-    const oldUses = oldInvites.get(inv.code) || 0;
-    if ((inv.uses || 0) > oldUses) used = inv;
-  });
-
-  // Cache aktualisieren (nach Vergleich!)
-  cache.set(guild.id, new Map(newInvites.map(function(i) { return [i.code, i.uses]; })));
 
   if (!used || !used.inviter) {
-    log(client, "WARN", "Join ohne erkennbaren Inviter",
-      "User: " + member.user.tag + " (" + member.id + ")\n" +
-      "Moeglicherweise Vanity-URL oder abgelaufener Link"
-    );
-    return;
+    return log(client, "WARN", "Join ohne erkennbaren Einlader", who + "Vermutlich über die Server-URL, Server-Entdeckung oder einen gelöschten Link");
+  }
+  if (used.inviter.id === member.id) {
+    return log(client, "WARN", "Eigener Einladungslink benutzt", who + "Code: " + used.code + "\nZählt nicht als Invite.");
   }
 
-  const inviterId = used.inviter.id;
-
-  // In DB persistieren (Bot-Restart-sicher)
-  await saveJoinTrack(member.id, inviterId, used.code);
-
-  // ✅ Atomares Increment – kein Race Condition möglich
-  await incrementNormal(inviterId);
-
-  // Aktuellen Stand für den Log holen
-  const inviterData = await getUser(inviterId);
+  // Pro Mitglied nacheinander, damit ein schnelles Verlassen den Eintrag schon findet
+  const stand = await withLock("member:" + member.id, async function() {
+    await saveJoinTrack(member.id, used.inviter.id, used.code);
+    try {
+      return (await changeInvites(used.inviter.id, function(u) { return { normal: u.normal + 1, betlab: u.betlab }; })).after;
+    } catch (e) {
+      await deleteJoinTrack(member.id).catch(function() {}); // sonst würde beim Verlassen zu viel abgezogen
+      throw e;
+    }
+  });
 
   log(client, "JOIN",
     "Mitglied beigetreten",
     "Eingeladen: " + member.user.tag + " (" + member.id + ")\n" +
-    "Einlader: " + used.inviter.tag + " (" + inviterId + ")\n" +
+    "Einlader: " + used.inviter.tag + " (" + used.inviter.id + ")\n" +
     "Code: " + used.code + "\n" +
-    "Einlader jetzt: " + inviterData.normal + " Normal / " + inviterData.betlab + " Betlab",
+    "Einlader jetzt: " + stand.normal + " Normal / " + stand.betlab + " Betlab",
     used.inviter
   );
 }
@@ -138,37 +142,49 @@ async function handleJoin(member, client) {
 // ─── Leave ────────────────────────────────────────────────────────────────────
 
 async function handleLeave(member, client) {
-  const tracked = await getJoinTrack(member.id);
+  if (member.user.bot) return;
+  await withLock("member:" + member.id, async function() {
+    const tracked = await getJoinTrack(member.id);
+    if (!tracked) {
+      return log(client, "LEAVE", "Mitglied verlassen (kein Einlader bekannt)",
+        "User: " + member.user.tag + " (" + member.id + ")\nKein Abzug");
+    }
 
-  if (!tracked) {
+    // Erst löschen, dann abziehen: so wird nie doppelt abgezogen
+    await deleteJoinTrack(member.id);
+    const stand = (await changeInvites(tracked.inviter_id, function(u) { return { normal: u.normal - 1, betlab: u.betlab }; })).after;
+
     log(client, "LEAVE",
-      "Mitglied verlassen (kein Tracker-Eintrag)",
+      "Mitglied verlassen – Invite abgezogen",
       "User: " + member.user.tag + " (" + member.id + ")\n" +
-      "Kein Invite-Eintrag vorhanden – kein Abzug moeglich"
+      "Einlader: <@" + tracked.inviter_id + "> (" + tracked.inviter_id + ")\n" +
+      "Code: " + tracked.code + "\n" +
+      "Aufenthalt: " + Math.floor((Date.now() - new Date(tracked.joined_at).getTime()) / 60000) + " Min\n" +
+      "Einlader danach: " + stand.normal + " Normal / " + stand.betlab + " Betlab"
     );
-    return;
+  });
+}
+
+// Prüft beim Start mit einer Test-ID, ob Zählen, Abziehen und Merken wirklich klappt
+async function selfTest() {
+  try {
+    await changeInvites("0", function() { return { normal: 0, betlab: 0 }; });
+    await changeInvites("0", function(u) { return { normal: u.normal + 1, betlab: u.betlab }; });
+    const plus = (await getUser("0")).normal;
+    await changeInvites("0", function(u) { return { normal: u.normal - 1, betlab: u.betlab }; });
+    const minus = (await getUser("0")).normal;
+    await saveJoinTrack("0", "0", "test");
+    const track = await getJoinTrack("0");
+    await deleteJoinTrack("0");
+    const weg = await getJoinTrack("0");
+    must(await supabase.from("invites").delete().eq("user_id", "0"), "invites Test löschen");
+    const good = plus === 1 && minus === 0 && !!track && track.code === "test" && !weg;
+    console.log(good ? "✅ Invites zählen funktioniert" : "❌ Invites zählen funktioniert NICHT (" + [plus, minus, !!track, !weg].join(", ") + ")");
+    return good;
+  } catch (e) {
+    console.error("❌ Invites Selbsttest:", e.message);
+    return false;
   }
-
-  // Sofort loeschen – verhindert Doppelabzug bei Race Conditions
-  await deleteJoinTrack(member.id);
-
-  const joinedAt    = new Date(tracked.joined_at);
-  const stayMinutes = Math.floor((Date.now() - joinedAt.getTime()) / 60000);
-
-  // ✅ Atomares Decrement – kein Race Condition möglich
-  await decrementNormal(tracked.inviter_id);
-
-  // Aktuellen Stand für den Log holen
-  const inviterData = await getUser(tracked.inviter_id);
-
-  log(client, "LEAVE",
-    "Mitglied verlassen – Invite abgezogen",
-    "User: " + member.user.tag + " (" + member.id + ")\n" +
-    "Einlader ID: " + tracked.inviter_id + "\n" +
-    "Code: " + tracked.code + "\n" +
-    "Aufenthalt: " + stayMinutes + " Min\n" +
-    "Einlader danach: " + inviterData.normal + " Normal / " + inviterData.betlab + " Betlab"
-  );
 }
 
 // ─── Permission Check ─────────────────────────────────────────────────────────
@@ -181,109 +197,25 @@ function isTeam(i) {
 
 async function betlabinvites(i) {
   const target = i.options.getUser("user") || i.user;
-  const data   = await getUser(target.id);
-  const normal = data.normal;
-  const betlab = data.betlab;
-  const total  = normal + (betlab * 2);
-
-  const all    = await getAllUsers();
-  const sorted = all.sort(function(a, b) {
-    return (b.normal + b.betlab * 2) - (a.normal + a.betlab * 2);
-  });
-  const rank     = sorted.findIndex(function(u) { return u.user_id === target.id; }) + 1;
-  const rankText = rank > 0 ? "#" + rank : "unranked";
+  const sorted = await getRanking();
+  const idx    = sorted.findIndex(function(u) { return u.user_id === target.id; });
+  const data   = idx >= 0 ? sorted[idx] : { normal: 0, betlab: 0 };
+  const normal = data.normal || 0;
+  const betlab = data.betlab || 0;
 
   return i.reply({
     embeds: [
       new EmbedBuilder()
         .setColor(COLOR)
-        .setTitle("Invites - Uebersicht")
+        .setTitle("📨 Invites – Übersicht")
         .setDescription(
-          "User: " + target.username + "\n\n" +
-          "Normal: " + normal + "\n" +
-          "BETLAB: " + betlab + " (x2 = " + (betlab * 2) + ")\n\n" +
-          "Gesamtpunkte: **" + total + "**\n\n" +
-          "Ranking: **" + rankText + "**"
+          "User: **" + target.username + "**\n\n" +
+          "👤 **Normal:** " + normal + "\n" +
+          "⭐ **BETLAB:** " + betlab + " (zählt doppelt = " + (betlab * 2) + ")\n\n" +
+          "🎯 **Gesamtpunkte:** " + points(data) + "\n" +
+          "🏆 **Ranking:** " + (points(data) > 0 ? "#" + (idx + 1) : "noch nicht platziert")
         )
         .setImage(IMAGE)
-    ],
-    flags: 64
-  });
-}
-
-async function betlabranking(i) {
-  const all    = await getAllUsers();
-  const sorted = all
-    .map(function(u) {
-      return {
-        user_id: u.user_id,
-        normal:  u.normal  || 0,
-        betlab:  u.betlab  || 0,
-        total:   (u.normal || 0) + ((u.betlab || 0) * 2)
-      };
-    })
-    .sort(function(a, b) { return b.total - a.total; })
-    .slice(0, 5);
-
-  const medals = ["1.", "2.", "3.", "4.", "5."];
-  let desc = "";
-  for (let idx = 0; idx < sorted.length; idx++) {
-    const u = sorted[idx];
-    let username = "Unbekannt";
-    try { username = (await i.client.users.fetch(u.user_id)).username; } catch(e) {}
-    desc += medals[idx] + " **" + username + "**\n";
-    desc += "Normal: " + u.normal + "\n";
-    desc += "BETLAB: " + u.betlab + " (x2 = " + (u.betlab * 2) + ")\n";
-    desc += "Gesamtpunkte: **" + u.total + "**\n\n";
-  }
-
-  return i.reply({
-    embeds: [new EmbedBuilder().setColor(COLOR).setTitle("Invite Ranking").setDescription(desc).setImage(IMAGE)],
-    flags: 64
-  });
-}
-
-async function betlabhelp(i) {
-  return i.reply({
-    embeds: [
-      new EmbedBuilder()
-        .setColor(COLOR)
-        .setTitle("📋 BETLAB COMMANDS")
-        .setDescription(
-          "**🎫 System**\n" +
-          "`/betlabsend` - Embed Builder\n" +
-          "`/betlabsendticketpanel` - Ticket Panel senden\n\n" +
-          
-          "**👥 Invites**\n" +
-          "`/betlabinvites [user]` - Invite Stats anzeigen\n" +
-          "`/betlabranking` - Top 5 Invite Ranking\n" +
-          "`/betlabsendbetlab <user> <amount>` - Betlab Invites vergeben\n" +
-          "`/betlabinvitesedit <user> <type> <amount>` - Invites setzen\n" +
-          "`/betlabinviteclear <user>` - Invites zurücksetzen\n\n" +
-          
-          "**🏆 Level & Coins**\n" +
-          "`/betlabxp [user]` - XP und Level anzeigen\n" +
-          "`/betlabcoins [user]` - Coins anzeigen\n" +
-          "`/betlableaderboard` - Level Ranking Top 10\n" +
-          "`/betlabcoinflip <anzahl>` - Coinflip spielen\n" +
-          "`/betlabcf <anzahl>` - Coinflip (Kurzform)\n" +
-          "`/betlabeditcoins <user> <anzahl>` - Coins setzen (Team)\n" +
-          "`/betlabeditxp <user> <anzahl>` - XP setzen (Team)\n\n" +
-          
-          "**🛡️ Moderation**\n" +
-          "`/betlabban <user> [grund]` - User bannen\n" +
-          "`/betlabunban <userid> [grund]` - User entbannen\n" +
-          "`/betlabkick <user> [grund]` - User kicken\n" +
-          "`/betlabtimeout <user> <dauer> [grund]` - User timeouten\n" +
-          "`/betlabuntimeout <user>` - Timeout aufheben\n" +
-          "`/betlabwarn <user> <grund>` - User verwarnen\n" +
-          "`/betlabclearchat <anzahl>` - Nachrichten löschen\n\n" +
-          
-          "💡 **Level System:** Schreibe Nachrichten um XP zu sammeln!\n" +
-          "🪙 **Coins:** Du erhältst 1 Coin pro Level-Up!"
-        )
-        .setImage(IMAGE)
-        .setFooter({ text: "BETLAB Bot v2.0 • Level & Coins System" })
     ],
     flags: 64
   });
@@ -301,17 +233,16 @@ async function betlabsendbetlab(i) {
   await i.deferReply({ flags: 64 });
   const user   = i.options.getUser("user");
   const amount = i.options.getInteger("amount");
-  const data   = await getUser(user.id);
-  await saveUser(user.id, data.normal, data.betlab + amount);
+  const { after } = await changeInvites(user.id, function(u) { return { normal: u.normal, betlab: u.betlab + amount }; });
   
   log(i.client, "INVITE", "Betlab Invites vergeben",
     "User: " + user.tag + " (" + user.id + ")\n" +
-    "+" + amount + " Betlab-Invites\n" +
-    "Neuer Stand: " + data.normal + " Normal / " + (data.betlab + amount) + " Betlab",
+    (amount > 0 ? "+" : "") + amount + " Betlab-Invites\n" +
+    "Neuer Stand: " + after.normal + " Normal / " + after.betlab + " Betlab",
     i.user
   );
   
-  return i.editReply("+" + amount + " Betlab-Invites an " + user.username + " vergeben.");
+  return i.editReply("✅ " + (amount > 0 ? "+" : "") + amount + " Betlab-Invites für **" + user.username + "**. Neuer Stand: " + after.betlab + ".");
 }
 
 async function betlabinvitesedit(i) {
@@ -327,11 +258,10 @@ async function betlabinvitesedit(i) {
   const user   = i.options.getUser("user");
   const type   = i.options.getString("type");
   const amount = i.options.getInteger("amount");
-  const data   = await getUser(user.id);
-  const oldVal = type === "normal" ? data.normal : data.betlab;
-  const normal = type === "normal" ? amount : data.normal;
-  const betlab = type === "betlab" ? amount : data.betlab;
-  await saveUser(user.id, normal, betlab);
+  const { before } = await changeInvites(user.id, function(u) {
+    return type === "normal" ? { normal: amount, betlab: u.betlab } : { normal: u.normal, betlab: amount };
+  });
+  const oldVal = type === "normal" ? before.normal : before.betlab;
   
   log(i.client, "INVITE", "Invites manuell bearbeitet",
     "User: " + user.tag + " (" + user.id + ")\n" +
@@ -340,7 +270,7 @@ async function betlabinvitesedit(i) {
     i.user
   );
   
-  return i.editReply(type + " Invites von " + user.username + " auf " + amount + " gesetzt.");
+  return i.editReply("✅ " + (type === "normal" ? "Normale" : "BETLAB") + " Invites von **" + user.username + "** auf " + amount + " gesetzt (vorher " + oldVal + ").");
 }
 
 async function betlabinviteclear(i) {
@@ -354,16 +284,15 @@ async function betlabinviteclear(i) {
   
   await i.deferReply({ flags: 64 });
   const user = i.options.getUser("user");
-  const old  = await getUser(user.id);
-  await saveUser(user.id, 0, 0);
+  const old  = (await changeInvites(user.id, function() { return { normal: 0, betlab: 0 }; })).before;
   
-  log(i.client, "INVITE", "Invites zurueckgesetzt",
+  log(i.client, "INVITE", "Invites zurückgesetzt",
     "User: " + user.tag + " (" + user.id + ")\n" +
     "Vorher: " + old.normal + " Normal / " + old.betlab + " Betlab -> 0 / 0",
     i.user
   );
   
-  return i.editReply("Invites von " + user.username + " zurueckgesetzt.");
+  return i.editReply("✅ Invites von **" + user.username + "** zurückgesetzt.");
 }
 
 async function betlabclearchat(i) {
@@ -379,15 +308,15 @@ async function betlabclearchat(i) {
   await i.deferReply({ flags: 64 });
   const deleted = await i.channel.bulkDelete(anzahl, true).catch(function() { return null; });
   
-  if (!deleted) return i.editReply("Fehler. Nachrichten aelter als 14 Tage koennen nicht geloescht werden.");
+  if (!deleted) return i.editReply("❌ Das hat nicht geklappt. Darf der Bot in diesem Channel Nachrichten verwalten?");
   
   log(i.client, "MOD", "Chat geleert",
     "Channel: #" + i.channel.name + " (" + i.channel.id + ")\n" +
-    "Geloescht: " + deleted.size + " Nachrichten",
+    "Gelöscht: " + deleted.size + " Nachrichten",
     i.user
   );
   
-  return i.editReply(deleted.size + " Nachrichten geloescht.");
+  return i.editReply("✅ " + deleted.size + " Nachrichten gelöscht." + (deleted.size < anzahl ? "\nNachrichten älter als 14 Tage kann Discord nicht auf einmal löschen." : ""));
 }
 
 async function betlabsendticketpanel(i) {
@@ -413,16 +342,13 @@ async function betlabsendticketpanel(i) {
 
 // ─── Command Router ───────────────────────────────────────────────────────────
 
-async function handleCommand(i, client) {
-  const name = i.commandName;
-  if (name === "betlabhelp")             { betlabhelp(i);             return true; }
-  if (name === "betlabinvites")          { betlabinvites(i);          return true; }
-  if (name === "betlabsendbetlab")       { betlabsendbetlab(i);       return true; }
-  if (name === "betlabinvitesedit")      { betlabinvitesedit(i);      return true; }
-  if (name === "betlabinviteclear")      { betlabinviteclear(i);      return true; }
-  if (name === "betlabclearchat")        { betlabclearchat(i);        return true; }
-  if (name === "betlabsendticketpanel")  { betlabsendticketpanel(i);  return true; }
-  return false;
+const COMMANDS = { betlabinvites, betlabsendbetlab, betlabinvitesedit, betlabinviteclear, betlabclearchat, betlabsendticketpanel };
+
+async function handleCommand(i) {
+  const fn = COMMANDS[i.commandName];
+  if (!fn) return false;
+  await fn(i);
+  return true;
 }
 
-module.exports = { cacheInvites, handleJoin, handleLeave, handleCommand };
+module.exports = { cacheInvites, handleInviteCreate, handleJoin, handleLeave, handleCommand, getRanking, points, selfTest };

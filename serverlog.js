@@ -189,7 +189,8 @@ function startServerLog(client) {
   // Beim Neustart (Railway) die letzten Einträge noch abschicken
   process.once("SIGTERM", async function() {
     log(client, "INFO", "Bot wird beendet", "Neustart oder Update");
-    setTimeout(function() { process.exit(0); }, 4000).unref();
+    setTimeout(function() { process.exit(0); }, 6000).unref();
+    await require("./levels").refundAll().catch(function() {}); // Einsätze aus laufenden Spielen zurückgeben
     await flush(client).catch(function() {});
     process.exit(0);
   });

@@ -50,7 +50,7 @@ async function sendProofInfoMessage(client) {
         "• Deine Auszahlung\n" +
         "• Deine Erfahrung mit BetLab\n\n" +
         "**Optional:**\n" +
-        "📸 Füge einen Screenshot als Nachweis hinzu.\n" +
+        "📸 Füge beim Befehl unter `bild` einen Screenshot hinzu.\n" +
         "Dein Proof wird automatisch als übersichtliche Embed-Nachricht veröffentlicht.\n\n" +
         "💬 **Beispiel:**\n" +
         "`/betlabproof 50€ Promo erhalten.`\n\n" +
@@ -74,11 +74,8 @@ async function sendProofInfoMessage(client) {
 }
 
 async function handleProofCommand(i) {
-  console.log("🔍 Proof Command ausgelöst von:", i.user.tag, "in Channel:", i.channelId);
-  
   // Channel prüfen
   if (i.channelId !== PROOF_CHANNEL_ID) {
-    console.log("❌ Falscher Channel. Erwartet:", PROOF_CHANNEL_ID, "Bekommen:", i.channelId);
     return i.reply({
       content: `❌ Dieser Command funktioniert nur im <#${PROOF_CHANNEL_ID}> Channel!`,
       flags: 64
@@ -87,16 +84,17 @@ async function handleProofCommand(i) {
 
   // Rolle prüfen
   if (!i.member.roles.cache.has(BETLAB_ROLE_ID)) {
-    console.log("❌ User hat BetLab Rolle nicht. Rolle ID:", BETLAB_ROLE_ID);
     return i.reply({
       content: "❌ Du brauchst die **BetLab Rolle** um Proofs zu posten!",
       flags: 64
     });
   }
 
-  console.log("✅ Alle Checks bestanden, poste Proof...");
-
   const proofText = i.options.getString("text");
+  const bild = i.options.getAttachment("bild");
+  if (bild && !/^image\/(png|jpe?g|webp|gif)$/.test(bild.contentType || "")) {
+    return i.reply({ content: "❌ Bitte häng ein Bild an (PNG, JPG, WEBP oder GIF).", flags: 64 });
+  }
   
   // Datum & Uhrzeit (Deutsche Zeit)
   const now = new Date();
@@ -119,14 +117,13 @@ async function handleProofCommand(i) {
       iconURL: i.user.displayAvatarURL()
     })
     .setThumbnail(i.user.displayAvatarURL())
-    .setFooter({ text: `BetLab Proof System | heute um ${time} Uhr` });
+    .setFooter({ text: `BetLab Proof System` });
 
-  // Attachments prüfen (Slice-Objekte von Discord können nicht direkt verwendet werden)
   const files = [];
-  if (i.options._unparsed && i.options._unparsed.length > 0) {
-    // Attachments sind part der Nachricht, nicht des Commands
-    // Bei Slash Commands müssen Files über andere Wege hinzugefügt werden
-    // Momentan: nur Text
+  if (bild) {
+    const name = "proof." + bild.contentType.split("/")[1].replace("jpeg", "jpg");
+    files.push({ attachment: bild.url, name });
+    proofEmbed.setImage("attachment://" + name);
   }
 
   // In Proof Channel posten
@@ -140,7 +137,8 @@ async function handleProofCommand(i) {
 
   try {
     const proofMsg = await ch.send({
-      embeds: [proofEmbed]
+      embeds: [proofEmbed],
+      files
     });
 
     // React für Engagement
@@ -148,7 +146,7 @@ async function handleProofCommand(i) {
     await proofMsg.react("🔥").catch(() => {});
 
     log(i.client, "SUCCESS", "Proof gepostet",
-      `User: ${i.user.tag}\nText: ${proofText.substring(0, 100)}...`,
+      `User: ${i.user.tag}\nText: ${proofText.substring(0, 100)}${bild ? "\nMit Bild" : ""}`,
       i.user
     );
 

@@ -1,29 +1,19 @@
 const { EmbedBuilder } = require("discord.js");
 const supabase = require("./db");
+const { must, getUser, getXpForLevel } = require("./store");
 
 async function betlabstats(i) {
-  await i.deferReply({ flags: 64 });
-  
   const uid = i.user.id;
-  
-  // Level Daten
-  const { data: lvl } = await supabase.from("levels").select("*").eq("user_id", uid).single();
-  
-  if (!lvl) {
-    return i.editReply({ content: "❌ Du hast noch keine Daten!", flags: 64 });
-  }
-  
-  // XP für nächstes Level
-  const { getXpForLevel } = require("./levels");
-  const xpNeeded = getXpForLevel(lvl.level + 1);
+  const lvl = await getUser(uid);
+  const xpText = lvl.level >= 100 ? "MAX" : `${lvl.xp}/${getXpForLevel(lvl.level + 1)}`;
   
   let desc = `## 💰 COINS & XP\n`;
-  desc += `• **Coins:** ${lvl.coins.toLocaleString()}\n`;
-  desc += `• **Level:** ${lvl.level} (XP: ${lvl.xp}/${xpNeeded})\n`;
-  desc += `• **Total XP:** ${lvl.total_xp.toLocaleString()}\n\n`;
+  desc += `• **Coins:** ${lvl.coins.toLocaleString("de-DE")}\n`;
+  desc += `• **Level:** ${lvl.level} (XP: ${xpText})\n`;
+  desc += `• **Total XP:** ${lvl.total_xp.toLocaleString("de-DE")}\n\n`;
   
   // Daily Rewards
-  const { data: daily } = await supabase.from("daily_rewards").select("*").eq("user_id", uid).single();
+  const daily = must(await supabase.from("daily_rewards").select("*").eq("user_id", uid).maybeSingle(), "daily_rewards");
   
   if (daily) {
     desc += `## 🎁 DAILY REWARDS\n`;
@@ -37,7 +27,7 @@ async function betlabstats(i) {
   }
   
   // Daily Spin
-  const { data: spin } = await supabase.from("daily_spin").select("*").eq("user_id", uid).single();
+  const spin = must(await supabase.from("daily_spin").select("*").eq("user_id", uid).maybeSingle(), "daily_spin");
   
   desc += `## 🎰 DAILY SPIN\n`;
   
@@ -60,6 +50,8 @@ async function betlabstats(i) {
   }
   desc += `\n`;
   
+  desc += `## 🎟️ WEEKLY JACKPOT\n• **Im Topf:** ${(await require("./jackpot").getJackpotTotal()).toLocaleString("de-DE")} Coins\n• **Ziehung:** Montag 08:00 Uhr\n`;
+  
   const embed = new EmbedBuilder()
     .setColor(0x5865F2)
     .setTitle("📊 DEINE KOMPLETTE STATISTIK")
@@ -68,7 +60,7 @@ async function betlabstats(i) {
     .setFooter({ text: "BetLab Stats" })
     .setTimestamp();
   
-  return i.editReply({ embeds: [embed] });
+  return i.reply({ embeds: [embed], flags: 64 });
 }
 
 module.exports = { betlabstats };

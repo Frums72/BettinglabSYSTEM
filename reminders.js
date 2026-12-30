@@ -1,6 +1,7 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
+const { fetchAll } = require("./store");
 
 const REMINDER_HOUR = 18; // 18:00 Uhr deutsche Zeit
 
@@ -93,8 +94,9 @@ async function handleReminderCommand(i) {
 
 async function handleReminderButton(i) {
   const off = i.customId === "reminder_off";
+  await i.deferReply();
   const ok = await setOptOut(i.user.id, off);
-  return i.reply({ content: ok ? (off ? MSG_OFF : MSG_ON) : MSG_ERR });
+  return i.editReply({ content: ok ? (off ? MSG_OFF : MSG_ON) : MSG_ERR });
 }
 
 // ───────────────────────── Versand ─────────────────────────
@@ -109,12 +111,12 @@ async function sendReminders(client) {
   // Nur Mitglieder des Servers (keine Bots, keine ehemaligen Mitglieder)
   const memberIds = new Set();
   for (const guild of client.guilds.cache.values()) {
-    const members = await guild.members.fetch().catch(() => null);
-    if (members) members.forEach(m => { if (!m.user.bot) memberIds.add(m.id); });
+    // Bremst Discord das Laden aus, reicht der Speicher (er wird beim Start einmal komplett geladen)
+    const members = await guild.members.fetch().catch(() => guild.members.cache);
+    members.forEach(m => { if (!m.user.bot) memberIds.add(m.id); });
   }
 
-  const { data: users } = await supabase.from("levels").select("user_id");
-  if (!users) return;
+  const users = await fetchAll("levels", "user_id", "user_id");
 
   for (const u of users) {
     const uid = u.user_id;

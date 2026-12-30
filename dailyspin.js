@@ -1,6 +1,7 @@
 const { EmbedBuilder, ButtonBuilder, ActionRowBuilder, ButtonStyle } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
+const { must, change } = require("./store");
 
 const SPIN_REWARDS = [
   { coins: 5, chance: 30, emoji: "🟢" },
@@ -11,24 +12,21 @@ const SPIN_REWARDS = [
   { coins: 50, chance: 3, emoji: "🔴" }
 ];
 
-async function getLastSpin(uid) {
-  const { data } = await supabase.from("daily_spin").select("*").eq("user_id", uid).single();
-  return data || { user_id: uid, last_spin: null };
+const spinning = new Set(); // läuft gerade (gegen Doppelklicks)
+
+// null = darf drehen, sonst der Text mit der Wartezeit
+async function waitText(uid) {
+  const row = must(await supabase.from("daily_spin").select("*").eq("user_id", uid).maybeSingle(), "daily_spin");
+  const left = row && row.last_spin ? new Date(row.last_spin).getTime() + 24 * 3600000 - Date.now() : 0;
+  if (left <= 0) return null;
+  return `❌ Du hast heute bereits gedreht!\n⏰ **Nächster Spin in:** ${Math.floor(left / 3600000)}h ${Math.floor(left / 60000) % 60}min`;
 }
 
 async function betlabspin(i) {
-  const data = await getLastSpin(i.user.id);
-  const now = new Date();
-  const last = data.last_spin ? new Date(data.last_spin) : null;
-  
-  if (last) {
-    const diff = (now - last) / 1000 / 60 / 60;
-    if (diff < 24) {
-      const hoursLeft = 24 - diff;
-      const hours = Math.floor(hoursLeft);
-      const minutes = Math.floor((hoursLeft - hours) * 60);
-      return i.reply({ content: `❌ Du hast heute bereits gedreht!\n⏰ **Nächster Spin in:** ${hours}h ${minutes}min`, flags: 64 });
-    }
+  const wait = await waitText(i.user.id);
+  if (wait) {
+    await i.deleteReply(); // die Wartezeit soll nur der User selbst sehen
+    return i.followUp({ content: wait, flags: 64 });
   }
   
   const embed = new EmbedBuilder()
@@ -39,7 +37,7 @@ async function betlabspin(i) {
     .setFooter({ text: "Viel Glück!" });
   
   const btn = new ButtonBuilder()
-    .setCustomId("daily_spin")
+    .setCustomId("daily_spin:" + i.user.id)
     .setLabel("🎰 DREHEN!")
     .setStyle(ButtonStyle.Success);
   
@@ -49,21 +47,17 @@ async function betlabspin(i) {
 }
 
 async function handleDailySpinButton(i) {
-  const data = await getLastSpin(i.user.id);
-  const now = new Date();
-  const last = data.last_spin ? new Date(data.last_spin) : null;
-  
-  if (last) {
-    const diff = (now - last) / 1000 / 60 / 60;
-    if (diff < 24) {
-      const hoursLeft = 24 - diff;
-      const hours = Math.floor(hoursLeft);
-      const minutes = Math.floor((hoursLeft - hours) * 60);
-      return i.reply({ content: `❌ Du hast heute bereits gedreht!\n⏰ **Nächster Spin in:** ${hours}h ${minutes}min`, flags: 64 });
-    }
+  const owner = i.customId.split(":")[1];
+  if (owner && owner !== i.user.id) {
+    return i.reply({ content: "❌ Das ist nicht dein Glücksrad. Starte dein eigenes mit `/betlabspin`!", flags: 64 });
   }
-  
   await i.deferUpdate();
+  if (spinning.has(i.user.id)) return;
+  spinning.add(i.user.id);
+  try {
+  const wait = await waitText(i.user.id);
+  if (wait) return await i.followUp({ content: wait, flags: 64 });
+  const now = new Date();
   
   // Animation
   const anim1 = new EmbedBuilder()
@@ -88,17 +82,16 @@ async function handleDailySpinButton(i) {
     }
   }
   
-  // In DB speichern
-  await supabase.from("daily_spin").upsert({ user_id: i.user.id, last_spin: now.toISOString() });
-  
-  // Coins hinzufügen
-  const { data: lvl } = await supabase.from("levels").select("*").eq("user_id", i.user.id).maybeSingle();
-  const newCoins = (lvl ? lvl.coins : 0) + reward.coins;
-  if (lvl) {
-    await supabase.from("levels").update({ coins: newCoins }).eq("user_id", i.user.id);
-  } else {
-    await supabase.from("levels").upsert({ user_id: i.user.id, xp: 0, level: 0, coins: newCoins, total_xp: 0, xp_boost: 0, xp_boost_until: null });
+  // Erst den Spin verbrauchen, dann auszahlen
+  must(await supabase.from("daily_spin").upsert({ user_id: i.user.id, last_spin: now.toISOString() }), "daily_spin speichern");
+  let res;
+  try {
+    res = await change(i.user.id, { coins: reward.coins });
+  } catch (e) {
+    await supabase.from("daily_spin").delete().eq("user_id", i.user.id); // nichts bekommen: darf nochmal drehen
+    throw e;
   }
+  const newCoins = res.after.coins;
   
   const resultEmbed = new EmbedBuilder()
     .setColor(0x57F287)
@@ -108,7 +101,8 @@ async function handleDailySpinButton(i) {
     .setFooter({ text: "Komm morgen wieder! 🍀" });
   
   log(i.client, "SUCCESS", "Daily Spin", `User: ${i.user.tag}\nGewinn: ${reward.coins} Coins`, i.user);
-  return i.editReply({ embeds: [resultEmbed], components: [] });
+  return await i.editReply({ embeds: [resultEmbed], components: [] });
+  } finally { spinning.delete(i.user.id); }
 }
 
 module.exports = { betlabspin, handleDailySpinButton };

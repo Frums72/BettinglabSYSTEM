@@ -1,6 +1,7 @@
 const { EmbedBuilder } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
+const { must, change } = require("./store");
 
 const DAILY_REWARDS = [
   { day: 1, coins: 5, xp: 50, boost: 0, boostHours: 0 },
@@ -31,7 +32,7 @@ async function autoDailyReward(msg) {
   checkedDay.set(uid, today); // sofort setzen, damit parallele Nachrichten nicht doppelt auszahlen
 
   try {
-    const { data: daily } = await supabase.from("daily_rewards").select("*").eq("user_id", uid).maybeSingle();
+    const daily = must(await supabase.from("daily_rewards").select("*").eq("user_id", uid).maybeSingle(), "daily_rewards");
     const lastDay = daily && daily.last_claim ? berlinDay(new Date(daily.last_claim)) : null;
     if (lastDay === today) return; // heute schon bekommen
 
@@ -43,23 +44,19 @@ async function autoDailyReward(msg) {
     const { error: dErr } = await supabase.from("daily_rewards").upsert({ user_id: uid, streak: newStreak, last_claim: now.toISOString() });
     if (dErr) { console.error("Daily Reward speichern:", dErr.message); checkedDay.delete(uid); return; }
 
-    const { data: lvl } = await supabase.from("levels").select("*").eq("user_id", uid).maybeSingle();
-    let xpBoost = (lvl && lvl.xp_boost) || 0;
-    let xpBoostUntil = lvl ? lvl.xp_boost_until : null;
-    if (reward.boost > 0) {
-      xpBoost = reward.boost;
-      xpBoostUntil = new Date(now.getTime() + reward.boostHours * 3600 * 1000).toISOString();
+    const set = reward.boost > 0 ? {
+      xp_boost: reward.boost,
+      xp_boost_until: new Date(now.getTime() + reward.boostHours * 3600 * 1000).toISOString()
+    } : {};
+    let res;
+    try {
+      res = await change(uid, { coins: reward.coins, xp: reward.xp, set });
+    } catch (e) {
+      // Belohnung kam nicht an: Tag wieder freigeben, damit die nächste Nachricht es erneut versucht
+      await supabase.from("daily_rewards").upsert({ user_id: uid, streak: (daily && daily.streak) || 0, last_claim: (daily && daily.last_claim) || null });
+      throw e;
     }
-    await supabase.from("levels").upsert({
-      user_id: uid,
-      xp: lvl ? lvl.xp : 0,
-      level: lvl ? lvl.level : 0,
-      coins: (lvl ? lvl.coins : 0) + reward.coins,
-      total_xp: (lvl ? lvl.total_xp : 0) + reward.xp,
-      xp_boost: xpBoost,
-      xp_boost_until: xpBoostUntil
-    });
-
+    await require("./levels").afterChange(msg.client, msg.member, msg.author, res);
 
     let desc = `**Tag ${day} von 7**\n\n🪙 **+${reward.coins} Coins**\n✨ **+${reward.xp} XP**`;
     if (reward.boost > 0) desc += `\n⚡ **+${reward.boost}% XP Boost** (${reward.boostHours}h aktiv!)`;

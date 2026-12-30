@@ -3,6 +3,8 @@
 
 const { log } = require("./logger");
 
+const TICKET_CATEGORY = "1496997563637698580"; // in Tickets sind normale Links erlaubt
+
 // ─── Config ───────────────────────────────────────────────────────────────────
 
 // Rollen-IDs die vom Automod ausgenommen sind (Team etc.)
@@ -18,7 +20,9 @@ const TIMEOUT_LINKS_MS = 10 * 60 * 1000; // 10 Min
 
 // Link-/Invite-Pattern
 const LINK_PATTERN   = /https?:\/\/\S+|www\.\S+/i;
-const INVITE_PATTERN = /discord\.gg\/\S+|discord\.com\/invite\/\S+/i;
+const INVITE_PATTERN = /discord\.gg\/\S+|discord(app)?\.com\/invite\/\S+/i;
+// GIFs aus der Discord-Auswahl sind auch Links
+const GIF_PATTERN    = /https?:\/\/(www\.|media\.|c\.)?(tenor|giphy)\.com\/\S+/gi;
 
 // Kanaele in denen Links erlaubt sind (Channel-IDs)
 const LINK_ALLOWED_CHANNELS = [];
@@ -70,89 +74,61 @@ function isExempt(member) {
   return false;
 }
 
-async function timeoutMember(member, durationMs, reason, client, message) {
-  try {
-    await member.timeout(durationMs, reason);
-  } catch(e) {
-    log(client, "WARN", "Timeout fehlgeschlagen", "User: " + member.user.tag + "\nGrund: " + e.message);
-    return;
-  }
-  try { await message.delete(); } catch(e) {}
-  try {
-    await message.channel.send({
-      content: "<@" + member.id + "> wurde fuer " + Math.round(durationMs / 60000) + " Min getimeouted: **" + reason + "**"
-    }).then(function(msg) {
-      setTimeout(function() { msg.delete().catch(function() {}); }, 8000);
-    });
-  } catch(e) {}
-  
-  // Log mit Nachrichteninhalt
+// Löscht die Nachricht und gibt einen Timeout. Gelöscht wird auch dann, wenn der Timeout nicht klappt.
+async function punish(message, member, durationMs, reason) {
+  const client = message.client;
+  const min = Math.round(durationMs / 60000);
+  await message.delete().catch(function() {});
+  let failed = null;
+  try { await member.timeout(durationMs, reason); } catch (e) { failed = e.message; }
+
+  message.channel.send({
+    content: failed ? "<@" + member.id + ">, deine Nachricht wurde gelöscht: **" + reason + "**"
+      : "<@" + member.id + "> hat einen Timeout von " + min + " Min bekommen: **" + reason + "**"
+  }).then(function(msg) {
+    setTimeout(function() { msg.delete().catch(function() {}); }, 8000);
+  }).catch(function() {});
+
   log(client, "MOD", "Automod - " + reason,
     "User: " + member.user.tag + " (" + member.user.id + ")\n" +
     "Channel: #" + message.channel.name + "\n" +
-    "Timeout: " + Math.round(durationMs / 60000) + " Min\n" +
+    "Timeout: " + (failed ? "nicht möglich (" + failed + ")" : min + " Min") + "\n" +
     "Nachricht: " + message.content.substring(0, 200)
   );
 }
 
 // ─── Main Handler ─────────────────────────────────────────────────────────────
 
-async function handleMessage(message, client) {
-  // Bots ignorieren
-  if (message.author.bot) return;
-  // DMs ignorieren
-  if (!message.guild) return;
-
+// Gibt true zurück, wenn die Nachricht gelöscht wurde. edited = Nachricht wurde nur bearbeitet (kein Spam-Zähler).
+async function handleMessage(message, client, edited) {
+  if (!message.guild || !message.author || message.author.bot) return false;
   const member = message.member;
-  if (!member) return;
-
-  // Exempt-Rollen ignorieren
-  if (isExempt(member)) return;
+  if (!member || isExempt(member)) return false;
 
   const content = message.content || "";
-  const now     = Date.now();
 
-  // ── 1. Discord-Invite-Links ─────────────────────────────────────────────────
   if (INVITE_PATTERN.test(content)) {
-    log(client, "MOD", "Discord-Invite-Link blockiert",
-      "User: " + message.author.tag + " (" + message.author.id + ")\n" +
-      "Channel: #" + message.channel.name + "\n" +
-      "Nachricht: " + content.substring(0, 200)
-    );
-    await timeoutMember(member, TIMEOUT_LINKS_MS, "Discord Invite-Link", client, message);
-    return;
+    await punish(message, member, TIMEOUT_LINKS_MS, "Discord Invite-Link");
+    return true;
   }
 
-  // ── 2. Externe Links ────────────────────────────────────────────────────────
-  if (LINK_PATTERN.test(content)) {
-    const channelAllowed = LINK_ALLOWED_CHANNELS.includes(message.channel.id);
-    if (!channelAllowed) {
-      log(client, "MOD", "Link blockiert",
-        "User: " + message.author.tag + " (" + message.author.id + ")\n" +
-        "Channel: #" + message.channel.name + "\n" +
-        "Nachricht: " + content.substring(0, 200)
-      );
-      await timeoutMember(member, TIMEOUT_LINKS_MS, "Kein Link-Posting erlaubt", client, message);
-      return;
-    }
+  const linksOk = LINK_ALLOWED_CHANNELS.includes(message.channel.id) || message.channel.parentId === TICKET_CATEGORY;
+  if (!linksOk && LINK_PATTERN.test(content.replace(GIF_PATTERN, ""))) {
+    await punish(message, member, TIMEOUT_LINKS_MS, "Kein Link-Posting erlaubt");
+    return true;
   }
+  if (edited) return false;
 
-  // ── 3. Spam-Erkennung ───────────────────────────────────────────────────────
-  const times = spamTracker.get(message.author.id) || [];
-  const recent = times.filter(function(t) { return now - t < SPAM_WINDOW_MS; });
+  const now = Date.now();
+  const recent = (spamTracker.get(message.author.id) || []).filter(function(t) { return now - t < SPAM_WINDOW_MS; });
   recent.push(now);
   spamTracker.set(message.author.id, recent);
-
   if (recent.length >= SPAM_THRESHOLD) {
-    spamTracker.delete(message.author.id); // Reset nach Aktion
-    log(client, "MOD", "Spam erkannt",
-      "User: " + message.author.tag + " (" + message.author.id + ")\n" +
-      "Channel: #" + message.channel.name + "\n" +
-      recent.length + " Nachrichten in " + SPAM_WINDOW_MS / 1000 + "s"
-    );
-    await timeoutMember(member, TIMEOUT_SPAM_MS, "Spam", client, message);
-    return;
+    spamTracker.delete(message.author.id);
+    await punish(message, member, TIMEOUT_SPAM_MS, "Spam");
+    return true;
   }
+  return false;
 }
 
 module.exports = { handleMessage };

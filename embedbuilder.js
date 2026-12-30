@@ -139,7 +139,7 @@ async function handleModal(i, sessionId) {
   const channel = i.guild.channels.cache.get(channelId) ||
     await i.guild.channels.fetch(channelId).catch(function() { return null; });
 
-  if (!channel) {
+  if (!channel || !channel.isTextBased()) {
     return i.reply({
       content: "❌ Channel-ID nicht gefunden: `" + channelId + "`\nBitte prüfe die ID und versuche es erneut mit /betlabsend.",
       flags: 64
@@ -204,7 +204,7 @@ async function openEditModal(i, sessionId) {
     .setCustomId("eb_color")
     .setLabel("Farbe Hex (leer = #E67E22)")
     .setStyle(TextInputStyle.Short)
-    .setValue("")
+    .setValue(session.color === DEFAULT_COLOR ? "" : "#" + session.color.toString(16).padStart(6, "0"))
     .setRequired(false)
     .setMaxLength(7);
 
@@ -228,7 +228,14 @@ async function handleSend(i, sessionId) {
 
   if (!channel) return i.reply({ content: "Channel nicht gefunden.", flags: 64 });
 
-  await channel.send({ embeds: [buildPreviewEmbed(session)] });
+  sessions.delete(sessionId); // ab hier kann ein zweiter Klick nichts mehr senden
+  await i.deferUpdate();
+  try {
+    await channel.send({ embeds: [buildPreviewEmbed(session)] });
+  } catch (e) {
+    sessions.set(sessionId, session);
+    return i.followUp({ content: "❌ Konnte nicht gesendet werden: " + e.message + "\nPrüfe, ob der Bot dort schreiben darf und ob der Bild-Link stimmt.", flags: 64 });
+  }
 
   // LOGGING HINZUGEFÜGT
   log(i.client, "EMBED", "Embed gesendet",
@@ -238,9 +245,7 @@ async function handleSend(i, sessionId) {
     i.user
   );
 
-  sessions.delete(sessionId);
-
-  await i.update({
+  await i.editReply({
     content: "",
     embeds: [
       new EmbedBuilder()

@@ -1,6 +1,7 @@
 const { EmbedBuilder, ButtonBuilder, ActionRowBuilder, ButtonStyle, PermissionFlagsBits } = require("discord.js");
 const supabase = require("./db");
 const { log } = require("./logger");
+const { change } = require("./store");
 
 const MAX_MINUTES = 60 * 24 * 60; // 60 Tage
 const SCAN_PAGES = 10; // so viele 100er-Seiten je Channel werden nach einem Neustart durchsucht
@@ -142,12 +143,7 @@ async function endWithText(message, text) {
 // Legt den User an, falls er noch keinen Eintrag hat
 async function creditCoins(client, winner, amount) {
   try {
-    const { data: lvl, error } = await supabase.from("levels").select("*").eq("user_id", winner.id).maybeSingle();
-    if (error) throw new Error(error.message);
-    const res = lvl
-      ? await supabase.from("levels").update({ coins: (lvl.coins || 0) + amount }).eq("user_id", winner.id)
-      : await supabase.from("levels").upsert({ user_id: winner.id, xp: 0, level: 0, coins: amount, total_xp: 0, xp_boost: 0, xp_boost_until: null });
-    if (res.error) throw new Error(res.error.message);
+    await change(winner.id, { coins: amount });
     return true;
   } catch (e) {
     console.error("❌ Giveaway-Coins Fehler:", e.message);
